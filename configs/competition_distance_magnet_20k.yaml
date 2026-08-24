@@ -1,0 +1,112 @@
+run_name: competition_3m_magnet_20k
+mode: competition
+
+# Exact competition rules; only general spawn distance changes by stage.
+curriculum:
+  - min_generals_distance: 2
+    max_generals_distance: 6
+  - win_rate_threshold: 0.6
+    min_generals_distance: 6
+    max_generals_distance: 10
+  - win_rate_threshold: 0.6
+    min_generals_distance: 10
+    max_generals_distance: 16
+  - win_rate_threshold: 0.6
+    min_generals_distance: 14
+    max_generals_distance: 22
+  - win_rate_threshold: 0.6
+    min_generals_distance: 17
+    max_generals_distance: 1000
+
+pad_to: 21
+min_grid_size: 18
+max_grid_size: 21
+truncation: 1200
+
+# 3.05M parameter transformer.
+network: history_transformer
+depth: 4
+embed_dim: 256
+n_head: 8
+ff_factor: 2
+patch_size: 3
+use_bf16: true
+
+num_envs: 128
+num_steps: 128
+num_iters: 20000
+minibatch_size: 1024
+num_epochs: 1
+
+gamma: 1.0
+gae_lambda: 0.9
+clip_eps: 0.2
+vf_coef: 0.5
+target_kl: 0.02
+adv_top_frac: 0.25
+max_grad_norm: 0.267
+
+# Exploration remains meaningful throughout the longer run. At iteration
+# 20k this is ~0.0069, rather than sitting at the old 0.001 floor.
+ent_schedule: power_law
+ent_coef_start: 0.05
+ent_power: 0.2
+ent_coef_min: 0.003
+
+# Use the competition heuristic only as early scaffolding. Its coefficient is
+# independent of entropy and fades completely after the first 5k iterations,
+# leaving 15k iterations of unconstrained self-play strategy discovery.
+magnet_coef_start: 0.01
+magnet_coef_end: 0.0
+magnet_coef_decay_iters: 5000
+
+# Optional selective castle specialist. Enable a fresh or resumed phase with
+# --castle_training. It trains only on high-confidence teacher-approved build
+# states and normalizes over those rare states. Castle quantity has no hard cap;
+# the teacher's tempo/safety/spacing/timing logic and PPO outcomes determine it.
+# The default -1 offset starts the phase at this command's iteration_offset.
+castle_training: false
+castle_magnet_coef_start: 0.05
+castle_magnet_coef_end: 0.0
+castle_magnet_decay_iters: 5000
+castle_magnet_schedule_offset: -1
+castle_teacher_min_margin: 0.5
+
+# Gradually reduce the step size over the longer run.
+lr: 0.0001
+lr_schedule: power_law
+lr_power_law_numerator: 0.5
+lr_power_law_exponent: 1.1
+lr_power_law_min: 0.000005
+lr_power_law_max: 0.0001
+
+eval_every: 50
+eval_every_after: 100
+eval_games: 128
+benchmark_seed: 12345
+expander_eval_every: 500
+expander_eval_games: 64
+# Stable strength gauge: the current EMA plays each serious historical model
+# from both seats on identical rectangular competition maps. This is separate
+# from curriculum gating, which remains based only on the random evaluation.
+snapshot_eval_every: 500
+snapshot_eval_games: 16
+snapshot_eval_use_ema: true
+snapshot_eval_include_previous: true
+snapshot_eval_checkpoints:
+  - checkpoints/competition_3m_magnet_20k/competition_3m_magnet_20k_ema.eqx
+  - checkpoints/competition_distance_magnet_continue_5000/competition_distance_magnet_continue_5000_ema.eqx
+  - checkpoints/competition_distance_magnet_continue_5000/competition_distance_magnet_continue_5000_final.eqx
+  - checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_3500.eqx  # global 23.5k
+  - checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_final.eqx  # global 25k
+  - checkpoints/competition_3m_magnet_28k_castle_reintro/competition_3m_magnet_28k_castle_reintro_final.eqx  # global 28k
+ref_eval_every: 0
+ckpt_every: 250
+save_every: 250
+json_log_every: 1
+
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04

@@ -1,0 +1,28 @@
+[project]
+name = "average-joe"
+version = "0.1.0"
+description = "JAX/Equinox self-play PPO agent for generals.io"
+requires-python = ">=3.11"
+dependencies = [
+    "jax",
+    "jaxlib",
+    "equinox",
+    "optax",
+    "jaxtyping",
+    "ruamel.yaml",
+    "wandb",
+    "pygame",
+    "matplotlib",
+    "safetensors",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["networks*", "train*", "evals*", "generals*"]
+
+[tool.setuptools.package-data]
+"generals.assets.images" = ["*.png", "*.webp"]
+"generals.assets.fonts" = ["*.ttf", "*.txt"]

@@ -1,0 +1,29 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local secrets and editor files
+.secrets/
+.env
+.DS_Store
+.vscode/
+
+# Generated training data and exports
+checkpoints/
+artifacts/
+*.eqx
+*.safetensors
+*.zip
+training.jsonl
+wandb/
+
+# Crash and profiler output
+core
+core.*
+*.prof
+*.trace
+
