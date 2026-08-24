@@ -142,6 +142,8 @@ class Config:
     snapshot_eval_every: int = 0  # 0 = disabled; compare against fixed checkpoint snapshots
     snapshot_eval_games: int = 16 # games per seat, per snapshot (twice this many total)
     snapshot_eval_use_ema: bool = True  # benchmark the current run's EMA policy
+    snapshot_eval_both: bool = False  # benchmark regular and EMA candidates
+    snapshot_eval_both: bool = False  # benchmark regular and EMA candidates
     snapshot_eval_include_previous: bool = True  # also compare to the prior benchmark snapshot
     snapshot_eval_checkpoints: Optional[list] = None  # checkpoints loaded with this config/network
     ckpt_every: int = 10
@@ -340,6 +342,26 @@ class Config:
                 value = opponent.get(key)
                 if value and isinstance(value, str) and not os.path.isabs(value):
                     opponent[key] = os.path.normpath(
+                        os.path.join(config_dir, value))
+        # Snapshot evaluation also accepts architecture-aware mappings with
+        # checkpoint/config/name, alongside legacy same-architecture strings.
+        for snapshot in data.get("snapshot_eval_checkpoints") or []:
+            if not isinstance(snapshot, dict):
+                continue
+            for key in ("checkpoint", "config"):
+                value = snapshot.get(key)
+                if value and isinstance(value, str) and not os.path.isabs(value):
+                    snapshot[key] = os.path.normpath(
+                        os.path.join(config_dir, value))
+        # Snapshot evaluation also accepts architecture-aware mappings with
+        # checkpoint/config/name, alongside legacy same-architecture strings.
+        for snapshot in data.get("snapshot_eval_checkpoints") or []:
+            if not isinstance(snapshot, dict):
+                continue
+            for key in ("checkpoint", "config"):
+                value = snapshot.get(key)
+                if value and isinstance(value, str) and not os.path.isabs(value):
+                    snapshot[key] = os.path.normpath(
                         os.path.join(config_dir, value))
         known = {f.name for f in fields(cls)}
         unknown = [k for k in data if k not in known]

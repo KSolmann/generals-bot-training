@@ -65,7 +65,10 @@ class LeagueConfigTests(unittest.TestCase):
             config_path.write_text(
                 "league_opponents:\n"
                 "  - checkpoint: ../snapshots/model.eqx\n"
-                "    config: ../snapshots/model.yaml\n",
+                "    config: ../snapshots/model.yaml\n"
+                "snapshot_eval_checkpoints:\n"
+                "  - checkpoint: ../snapshots/eval.eqx\n"
+                "    config: ../snapshots/eval.yaml\n",
                 encoding="utf-8",
             )
             cfg = Config.from_yaml(str(config_path))
@@ -74,6 +77,11 @@ class LeagueConfigTests(unittest.TestCase):
             self.assertEqual(
                 spec.checkpoint, str(expected_dir / "model.eqx"))
             self.assertEqual(spec.config, str(expected_dir / "model.yaml"))
+            snapshot = cfg.snapshot_eval_checkpoints[0]
+            self.assertEqual(
+                snapshot["checkpoint"], str(expected_dir / "eval.eqx"))
+            self.assertEqual(
+                snapshot["config"], str(expected_dir / "eval.yaml"))
 
     def test_competition_pool_rejects_less_than_one_board_per_size(self):
         env = GeneralsEnv(mode="competition", pool_size=15)

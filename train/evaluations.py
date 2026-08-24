@@ -352,41 +352,61 @@ def periodic_eval(it, cfg, eval_freq, network, ema_params, static,
     ) and (
         it == 0 or (it + 1) % cfg.snapshot_eval_every == 0
     ):
-        if cfg.snapshot_eval_use_ema:
-            candidate_network = eqx.combine(ema_params, static)
-            candidate_name = "_snapshot_candidate_ema"
+        ema_network = eqx.combine(ema_params, static)
+        if cfg.snapshot_eval_both:
+            candidates = [
+                Agent(network, cfg, ev.bundle, name="_snapshot_candidate_current"),
+                Agent(ema_network, cfg, ev.bundle, name="_snapshot_candidate_ema"),
+            ]
+            previous_network = ema_network
+        elif cfg.snapshot_eval_use_ema:
+            candidates = [Agent(
+                ema_network, cfg, ev.bundle,
+                name="_snapshot_candidate_ema")]
+            previous_network = ema_network
         else:
-            candidate_network = network
-            candidate_name = "_snapshot_candidate_current"
-        candidate = Agent(candidate_network, cfg, ev.bundle, name=candidate_name)
+            candidates = [Agent(
+                network, cfg, ev.bundle,
+                name="_snapshot_candidate_current")]
+            previous_network = network
         opponents = list(ev.snapshot_agents) + list(ev.previous_snapshot_agents)
         snapshot_metrics = {}
         if opponents:
             snapshot_key = jrandom.fold_in(
                 jrandom.PRNGKey(cfg.benchmark_seed), jnp.uint32(2))
             _, snapshot_h2h = ref_eval(
-                candidates=[candidate], ref_agents=opponents, ref_h2h={},
+                candidates=candidates, ref_agents=opponents, ref_h2h={},
                 env=ev.snapshot_eval_env, pool=ev.snapshot_eval_pool,
                 num_games=cfg.snapshot_eval_games,
                 truncation=ev.snapshot_eval_env.truncation,
                 key=snapshot_key,
             )
-            for opponent in opponents:
-                result = snapshot_h2h.get(candidate_name, {}).get(opponent.name, {})
-                wins = result.get("wins", 0)
-                losses = result.get("losses", 0)
-                draws = result.get("draws", 0)
-                total = wins + losses + draws
-                decisive = wins + losses
-                tag = "".join(c if c.isalnum() else "_" for c in opponent.name).strip("_")
-                prefix = f"snapshot_eval/{tag}"
-                snapshot_metrics.update({
-                    f"{prefix}/wins": wins,
-                    f"{prefix}/losses": losses,
-                    f"{prefix}/draws": draws,
-                    f"{prefix}/score": (wins + 0.5 * draws) / max(total, 1),
-                    f"{prefix}/decisive_win_rate": wins / max(decisive, 1),
-                })
+            for candidate in candidates:
+                candidate_tag = (
+                    "current" if candidate.name.endswith("current") else "ema")
+                for opponent in opponents:
+                    result = snapshot_h2h.get(
+                        candidate.name, {}).get(opponent.name, {})
+                    wins = result.get("wins", 0)
+                    losses = result.get("losses", 0)
+                    draws = result.get("draws", 0)
+                    total = wins + losses + draws
+                    decisive = wins + losses
+                    tag = "".join(
+                        c if c.isalnum() else "_" for c in opponent.name
+                    ).strip("_")
+                    prefix = f"snapshot_eval/{tag}"
+                    if len(candidates) > 1:
+                        prefix = f"snapshot_eval/{candidate_tag}_vs_{tag}"
+                    snapshot_metrics.update({
+                        f"{prefix}/wins": wins,
+                        f"{prefix}/losses": losses,
+                        f"{prefix}/draws": draws,
+                        f"{prefix}/score": (
+                            wins + 0.5 * draws) / max(total, 1),
+                        f"{prefix}/decisive_win_rate": (
+                            wins / max(decisive, 1)),
+                    })
             logger.log(
                 it, snapshot_metrics, event="snapshot_evaluation", force_json=True)
 
@@ -394,6 +414,7 @@ def periodic_eval(it, cfg, eval_freq, network, ema_params, static,
             # JAX arrays are immutable and ema_params is rebound on update, so
             # this remains a stable one-benchmark-interval-old policy.
             ev.previous_snapshot_agents[:] = [Agent(
-                candidate_network, cfg, ev.bundle, name="previous_run_snapshot")]
+                previous_network, cfg, ev.bundle,
+                name="previous_run_snapshot")]
 
     return eval_ran, last_eval_wr, key

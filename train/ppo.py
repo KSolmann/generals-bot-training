@@ -727,11 +727,31 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
     if isinstance(snapshot_paths, str):
         snapshot_paths = [p.strip() for p in snapshot_paths.split(",") if p.strip()]
     if cfg.snapshot_eval_every > 0:
-        for snapshot_path in snapshot_paths:
+        for snapshot_spec in snapshot_paths:
+            if isinstance(snapshot_spec, dict):
+                snapshot_path = snapshot_spec.get("checkpoint", "")
+                snapshot_config = snapshot_spec.get("config", "")
+                snapshot_name = snapshot_spec.get("name", "")
+            else:
+                snapshot_path = snapshot_spec
+                snapshot_config = ""
+                snapshot_name = ""
             if not os.path.isfile(snapshot_path):
                 print(f"WARNING: snapshot checkpoint {snapshot_path!r} is missing; skipping")
                 continue
-            snapshot_agents.append(Agent.from_config(snapshot_path, cfg))
+            if snapshot_config:
+                if not os.path.isfile(snapshot_config):
+                    print(
+                        f"WARNING: snapshot config {snapshot_config!r} is "
+                        "missing; skipping"
+                    )
+                    continue
+                snapshot_agent = Agent.load(snapshot_path, snapshot_config)
+            else:
+                snapshot_agent = Agent.from_config(snapshot_path, cfg)
+            if snapshot_name:
+                snapshot_agent.name = snapshot_name
+            snapshot_agents.append(snapshot_agent)
         if snapshot_agents:
             print(
                 f"SNAPSHOT_EVAL: {len(snapshot_agents)} fixed opponents, "
