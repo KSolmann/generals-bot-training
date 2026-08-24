@@ -221,16 +221,12 @@ class HistoryTransformer(eqx.Module):
         self.temporal_type_embed = jax.random.normal(keys[3 + depth + 3], (2, embed_dim)) * 0.02
 
 
-    def _forward(self, obs, mask, temporal_data, allow_pass=True):
-        """Shared forward trunk -> (flat masked action logits, value, value_aux).
-
-        value_aux is the (num_bins,) logits for CE loss, or the scalar value for MSE.
-        """
+    def _encode(self, obs, temporal_data):
+        """Run the shared observation trunk and return value/board tokens."""
         p = self.pad_to
         M = self.patch_size
         gp = p // M  # grid of patches
         obs_norm = normalize_observations(obs)
-        mask_prep = prepare_action_mask(mask, p, allow_pass=allow_pass)  # float32 (contains -1e9)
 
         # Mixed precision: cast params and activations to bfloat16
         net = _to_bf16(self) if self.use_bf16 else self
@@ -258,6 +254,20 @@ class HistoryTransformer(eqx.Module):
 
         value_embedding = x[0]
         patch_embeddings = x[3:]  # skip value + 2 temporal tokens
+        return net, value_embedding, patch_embeddings
+
+    def _forward(self, obs, mask, temporal_data, allow_pass=True):
+        """Shared forward trunk -> (flat masked action logits, value, value_aux).
+
+        value_aux is the (num_bins,) logits for CE loss, or the scalar value for MSE.
+        """
+        p = self.pad_to
+        M = self.patch_size
+        gp = p // M
+        mask_prep = prepare_action_mask(
+            mask, p, allow_pass=allow_pass)  # float32, contains -1e9
+        net, value_embedding, patch_embeddings = self._encode(
+            obs, temporal_data)
 
         # Value head
         value_raw = net.value_head(value_embedding)
@@ -298,6 +308,148 @@ class HistoryTransformer(eqx.Module):
         entropy = -jnp.sum(p_dist * lp)
 
         return action, value, logprob, entropy, value_aux, p_dist
+
+
+class FactorizedPolicyHead(eqx.Module):
+    """Hierarchical source/mode/pass policy projections."""
+
+    source: eqx.nn.Linear
+    mode: eqx.nn.Linear
+    pass_action: eqx.nn.Linear
+
+    def __init__(self, embed_dim: int, patch_size: int, *, key):
+        source_key, mode_key, pass_key = jax.random.split(key, 3)
+        cells_per_patch = patch_size * patch_size
+        self.source = eqx.nn.Linear(
+            embed_dim, cells_per_patch, key=source_key)
+        # Four full moves, four half moves, and build. Pass is global.
+        self.mode = eqx.nn.Linear(
+            embed_dim, 9 * cells_per_patch, key=mode_key)
+        self.pass_action = eqx.nn.Linear(embed_dim, 1, key=pass_key)
+
+
+def _unpatch_policy(values, channels, grid_patches, patch_size):
+    """(patches, channels*M*M) -> (channels, padded_h, padded_w)."""
+    values = values.reshape(
+        grid_patches, grid_patches, channels, patch_size, patch_size)
+    return values.transpose(2, 0, 3, 1, 4).reshape(
+        channels,
+        grid_patches * patch_size,
+        grid_patches * patch_size,
+    )
+
+
+def factorized_action_log_probs(
+    source_logits,
+    mode_logits,
+    pass_logit,
+    mask_penalties,
+):
+    """Build the exact flat action distribution from hierarchical factors.
+
+    Sources are selected independently of how many legal modes they happen to
+    have. Conditional on a source, the second factor chooses one of four full
+    moves, four half moves, or build. Pass is a single global source choice.
+    The output retains the legacy flat ordering used by checkpoints, PPO,
+    magnets, and the competition action protocol.
+    """
+    nonpass_penalties = jnp.concatenate(
+        [mask_penalties[:8], mask_penalties[9:10]], axis=0)
+    source_is_legal = jnp.any(nonpass_penalties == 0.0, axis=0)
+    source_penalties = jnp.where(source_is_legal, 0.0, -1e9)
+
+    source_choices = jnp.concatenate([
+        jnp.reshape(pass_logit + mask_penalties[8, 0, 0], (1,)),
+        (source_logits + source_penalties).reshape(-1),
+    ])
+    source_log_probs = jax.nn.log_softmax(
+        source_choices.astype(jnp.float32))
+    mode_log_probs = jax.nn.log_softmax(
+        (mode_logits + nonpass_penalties).astype(jnp.float32), axis=0)
+    joint_nonpass = (
+        mode_log_probs + source_log_probs[1:].reshape(source_logits.shape)[None]
+    )
+
+    pass_plane = jnp.full_like(source_logits, -1e9, dtype=jnp.float32)
+    pass_plane = pass_plane.at[0, 0].set(source_log_probs[0])
+    return jnp.concatenate(
+        [joint_nonpass[:8], pass_plane[None], joint_nonpass[8:9]],
+        axis=0,
+    ).reshape(-1)
+
+
+class FactorizedHistoryTransformer(HistoryTransformer):
+    """History transformer with a hierarchical source/mode/pass policy."""
+
+    def __init__(
+        self,
+        grid_size: int = 24,
+        pad_to: int = None,
+        history_size: int = 7,
+        patch_size: int = 1,
+        depth: int = 6,
+        embed_dim: int = 256,
+        n_head: int = 8,
+        ff_factor: int = 4,
+        use_bf16: bool = False,
+        value_loss: str = "mse",
+        num_bins: int = 51,
+        v_min: float = -10.0,
+        v_max: float = 10.0,
+        *,
+        key,
+    ):
+        trunk_key, policy_key = jax.random.split(key)
+        super().__init__(
+            grid_size=grid_size,
+            pad_to=pad_to,
+            history_size=history_size,
+            patch_size=patch_size,
+            depth=depth,
+            embed_dim=embed_dim,
+            n_head=n_head,
+            ff_factor=ff_factor,
+            use_bf16=use_bf16,
+            value_loss=value_loss,
+            num_bins=num_bins,
+            v_min=v_min,
+            v_max=v_max,
+            key=trunk_key,
+        )
+        self.policy_head = FactorizedPolicyHead(
+            embed_dim, patch_size, key=policy_key)
+
+    def _forward(self, obs, mask, temporal_data, allow_pass=True):
+        p = self.pad_to
+        M = self.patch_size
+        gp = p // M
+        mask_penalties = prepare_action_mask(
+            mask, p, allow_pass=allow_pass)
+        net, value_embedding, patch_embeddings = self._encode(
+            obs, temporal_data)
+
+        value_raw = net.value_head(value_embedding)
+        if self.use_bf16:
+            value_raw = value_raw.astype(jnp.float32)
+        if self.num_bins > 0:
+            value = jnp.sum(jax.nn.softmax(value_raw) * self.bin_centers)
+            value_aux = value_raw
+        else:
+            value = value_raw[0]
+            value_aux = value
+
+        patch_sources = jax.vmap(net.policy_head.source)(patch_embeddings)
+        patch_modes = jax.vmap(net.policy_head.mode)(patch_embeddings)
+        source_logits = _unpatch_policy(patch_sources, 1, gp, M)[0]
+        mode_logits = _unpatch_policy(patch_modes, 9, gp, M)
+        pass_logit = net.policy_head.pass_action(value_embedding)[0]
+        action_log_probs = factorized_action_log_probs(
+            source_logits,
+            mode_logits,
+            pass_logit,
+            mask_penalties,
+        )
+        return action_log_probs, value, value_aux
 
 
 # ---- Shared greedy/sample functions ----

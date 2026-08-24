@@ -3,7 +3,11 @@
 import inspect
 
 from networks import transformer, common
-from networks.transformer import HistoryTransformer, greedy_action_transformer
+from networks.transformer import (
+    FactorizedHistoryTransformer,
+    HistoryTransformer,
+    greedy_action_transformer,
+)
 from networks.common import (
     obs_to_array,
     random_action,
@@ -13,6 +17,13 @@ from networks.common import (
 NETWORK_REGISTRY = {
     "history_transformer": {
         "cls": HistoryTransformer,
+        "init_obs_state": common.init_obs_state,
+        "augment_obs": common.augment_obs,
+        "reset_obs_state": common.reset_obs_state,
+        "greedy_action": transformer.greedy_action_transformer,
+    },
+    "factorized_history_transformer": {
+        "cls": FactorizedHistoryTransformer,
         "init_obs_state": common.init_obs_state,
         "augment_obs": common.augment_obs,
         "reset_obs_state": common.reset_obs_state,
