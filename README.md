@@ -111,6 +111,8 @@ Add this to a training YAML:
 league_enabled: true
 league_self_play_weight: 0.40
 league_opponent_switch_every: 10
+league_frozen_warmup_iters: 2000
+league_frozen_ramp_iters: 5000
 league_opponents:
   - name: strong_3m
     checkpoint: ../snapshots/strong_3m.eqx
@@ -125,7 +127,8 @@ league_opponents:
 Checkpoint and config paths are resolved relative to the YAML file. Different transformer
 sizes can share a league as long as they use the same external board size and action
 protocol. Set `league_enabled: false` (or omit the league fields) for ordinary two-seat
-self-play.
+self-play. Warmup uses current-self only; the ramp then scales frozen weights smoothly to
+the target mixture. Both use global iteration numbers, so resuming does not restart them.
 
 ## 🕹️ Evaluate / play
 

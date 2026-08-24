@@ -74,6 +74,8 @@ class Config:
     league_self_play_weight: float = 0.35
     league_opponents: Optional[list] = None
     league_opponent_switch_every: int = 10
+    league_frozen_warmup_iters: int = 0
+    league_frozen_ramp_iters: int = 0
     symmetry_augmentation: bool = False  # exact random D4 transform per rollout lane
     tactical_verification: bool = False  # force exact visible general wins at inference
     tactical_verification: bool = False  # force exact visible general wins at inference
@@ -285,10 +287,25 @@ class Config:
             raise ValueError("league_self_play_weight must be non-negative")
         if self.league_opponent_switch_every <= 0:
             raise ValueError("league_opponent_switch_every must be positive")
+        if self.league_frozen_warmup_iters < 0:
+            raise ValueError("league_frozen_warmup_iters must be non-negative")
+        if self.league_frozen_ramp_iters < 0:
+            raise ValueError("league_frozen_ramp_iters must be non-negative")
         specs = self.league_opponent_specs
         if self.league_enabled and not specs and self.league_self_play_weight == 0:
             raise ValueError(
                 "league training needs self-play weight or a frozen opponent")
+        if (
+            self.league_enabled
+            and specs
+            and (
+                self.league_frozen_warmup_iters > 0
+                or self.league_frozen_ramp_iters > 0
+            )
+            and self.league_self_play_weight == 0
+        ):
+            raise ValueError(
+                "league frozen warmup/ramp requires positive self-play weight")
 
     @classmethod
     def from_yaml(cls, path: str) -> "Config":

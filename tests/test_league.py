@@ -8,6 +8,7 @@ import jax.numpy as jnp
 
 from config import Config
 from generals.core.env import GeneralsEnv
+from train.ppo import league_frozen_scale
 from train.rollout_league import _learner_winners, _select_seat
 
 
@@ -30,6 +31,22 @@ class LeagueConfigTests(unittest.TestCase):
                 league_enabled=True,
                 league_self_play_weight=0.0,
             )
+
+    def test_frozen_ramp_requires_self_play_anchor(self):
+        with self.assertRaisesRegex(ValueError, "requires positive self-play"):
+            Config(
+                league_enabled=True,
+                league_self_play_weight=0.0,
+                league_frozen_warmup_iters=100,
+                league_opponents=[{"checkpoint": "snapshot.eqx"}],
+            )
+
+    def test_frozen_scale_uses_global_iteration(self):
+        self.assertEqual(league_frozen_scale(99, 100, 200), 0.0)
+        self.assertEqual(league_frozen_scale(100, 100, 200), 0.0)
+        self.assertAlmostEqual(league_frozen_scale(200, 100, 200), 0.5)
+        self.assertEqual(league_frozen_scale(300, 100, 200), 1.0)
+        self.assertEqual(league_frozen_scale(1000, 100, 200), 1.0)
 
     def test_rejects_nonpositive_frozen_weight(self):
         with self.assertRaisesRegex(ValueError, "weight must be positive"):

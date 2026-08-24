@@ -18,6 +18,15 @@ from evals.agent import Agent
 from evals.ref_eval import load_refs
 
 
+def league_frozen_scale(global_iteration, warmup_iters, ramp_iters):
+    """Scale frozen weights from zero after warmup to their target mixture."""
+    if global_iteration < warmup_iters:
+        return 0.0
+    if ramp_iters <= 0:
+        return 1.0
+    return min((global_iteration - warmup_iters) / ramp_iters, 1.0)
+
+
 def _write_resume_metadata(ckpt_dir, checkpoint_path, ema_checkpoint,
                            local_iteration, global_iteration, curriculum_stage):
     """Atomically record the non-array state needed for an honest resume."""
@@ -354,6 +363,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 "weight": float(cfg.league_self_play_weight),
                 "agent": None,
                 "bundle": bundle,
+                "frozen": False,
             })
         for spec in cfg.league_opponent_specs:
             checkpoint_path = os.path.abspath(spec.checkpoint)
@@ -377,6 +387,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 "weight": float(spec.weight),
                 "agent": opponent,
                 "bundle": opponent.bundle,
+                "frozen": True,
             })
         total_weight = sum(choice["weight"] for choice in league_choices)
         league_probabilities = jnp.asarray([
@@ -389,6 +400,12 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 for choice in league_choices
             )
         )
+        if cfg.league_frozen_warmup_iters or cfg.league_frozen_ramp_iters:
+            print(
+                "League frozen schedule: "
+                f"warmup={cfg.league_frozen_warmup_iters}, "
+                f"ramp={cfg.league_frozen_ramp_iters} global iterations"
+            )
     else:
         league_probabilities = None
 
@@ -456,6 +473,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
     league_seats = jnp.arange(num_envs, dtype=jnp.int32) % 2
     active_league_choice = -1
     active_opponent_name = "self-play"
+    current_frozen_scale = 1.0
 
     # Per-device PRNG keys
     keys = jrandom.split(key, num_devices)
@@ -868,10 +886,22 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             or it % cfg.league_opponent_switch_every == 0
         ):
             key, league_choice_key = jrandom.split(key)
+            current_frozen_scale = league_frozen_scale(
+                it + iter_offset,
+                cfg.league_frozen_warmup_iters,
+                cfg.league_frozen_ramp_iters,
+            )
+            effective_weights = jnp.asarray([
+                choice["weight"] * (
+                    current_frozen_scale if choice["frozen"] else 1.0)
+                for choice in league_choices
+            ])
+            effective_probabilities = (
+                effective_weights / effective_weights.sum())
             new_choice = int(jrandom.choice(
                 league_choice_key,
                 len(league_choices),
-                p=league_probabilities,
+                p=effective_probabilities,
             ))
             if new_choice != active_league_choice:
                 active_league_choice = new_choice
@@ -1164,6 +1194,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             log_metrics.update({
                 "league/opponent_index": active_league_choice,
                 "league/learner_data_seats": 1.0,
+                "league/frozen_scale": current_frozen_scale,
             })
         if curriculum_stages:
             active_stage = curriculum_stages[current_stage_idx]
