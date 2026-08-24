@@ -22,8 +22,7 @@ training.jsonl
 wandb/
 
 # Crash and profiler output
-core
-core.*
+/core
+/core.*
 *.prof
 *.trace
-

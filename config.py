@@ -1,5 +1,6 @@
 """Training configuration loaded from YAML with CLI overrides."""
 
+import os
 from dataclasses import dataclass, fields
 from typing import Optional, List
 from ruamel.yaml import YAML
@@ -17,6 +18,16 @@ class CurriculumStage:
     num_castles_min: Optional[int] = None
     num_castles_max: Optional[int] = None
     gamma: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class LeagueOpponentSpec:
+    """A frozen league opponent and the config needed to reconstruct it."""
+
+    checkpoint: str
+    config: str = ""  # default: config.yaml beside the checkpoint
+    name: str = ""
+    weight: float = 1.0
 
 
 @dataclass
@@ -56,6 +67,13 @@ class Config:
     num_iters: int = 800
     minibatch_size: int = 2048
     seed: int = 42
+
+    # Frozen-opponent league. League rollouts train one learner-controlled seat
+    # per environment; the other seat is current self-play or a frozen agent.
+    league_enabled: bool = False
+    league_self_play_weight: float = 0.35
+    league_opponents: Optional[list] = None
+    league_opponent_switch_every: int = 10
 
     # PPO
     num_epochs: int = 2
@@ -168,6 +186,38 @@ class Config:
         known = {f.name for f in fields(CurriculumStage)}
         return [CurriculumStage(**{k: v for k, v in s.items() if k in known}) for s in self.curriculum]
 
+    @property
+    def league_opponent_specs(self) -> List[LeagueOpponentSpec]:
+        """Parse and validate frozen-opponent entries from YAML."""
+        if not self.league_opponents:
+            return []
+        known = {f.name for f in fields(LeagueOpponentSpec)}
+        specs = []
+        for index, raw in enumerate(self.league_opponents):
+            if not isinstance(raw, dict):
+                raise ValueError(
+                    f"league_opponents[{index}] must be a mapping")
+            unknown = set(raw) - known
+            if unknown:
+                raise ValueError(
+                    f"league_opponents[{index}] has unknown keys: "
+                    f"{sorted(unknown)}")
+            spec = LeagueOpponentSpec(**raw)
+            if not isinstance(spec.checkpoint, str) or not spec.checkpoint:
+                raise ValueError(
+                    f"league_opponents[{index}].checkpoint must be a path")
+            if not isinstance(spec.config, str):
+                raise ValueError(
+                    f"league_opponents[{index}].config must be a path")
+            if not isinstance(spec.name, str):
+                raise ValueError(
+                    f"league_opponents[{index}].name must be text")
+            if not isinstance(spec.weight, (int, float)) or spec.weight <= 0:
+                raise ValueError(
+                    f"league_opponents[{index}].weight must be positive")
+            specs.append(spec)
+        return specs
+
     def __post_init__(self):
         # Coerce types — ruamel.yaml uses ScalarFloat/ScalarInt subtypes
         for f in fields(self):
@@ -195,10 +245,11 @@ class Config:
         # Self-play contributes both seats on each device. V2 performs one
         # full-distribution critic pass, so silently dropping a partial final
         # minibatch would bias the state distribution again.
-        per_device_total = self.num_steps * 2 * self.num_envs
+        rollout_seats = 1 if self.league_enabled else 2
+        per_device_total = self.num_steps * rollout_seats * self.num_envs
         if per_device_total % self.minibatch_size != 0:
             raise ValueError(
-                "num_steps * 2 * num_envs must be divisible by "
+                f"num_steps * {rollout_seats} * num_envs must be divisible by "
                 f"minibatch_size (got {per_device_total} and "
                 f"{self.minibatch_size})"
             )
@@ -223,6 +274,15 @@ class Config:
             if self.hl_sigma <= 0:
                 raise ValueError("hl_sigma must be positive")
 
+        if self.league_self_play_weight < 0:
+            raise ValueError("league_self_play_weight must be non-negative")
+        if self.league_opponent_switch_every <= 0:
+            raise ValueError("league_opponent_switch_every must be positive")
+        specs = self.league_opponent_specs
+        if self.league_enabled and not specs and self.league_self_play_weight == 0:
+            raise ValueError(
+                "league training needs self-play weight or a frozen opponent")
+
     @classmethod
     def from_yaml(cls, path: str) -> "Config":
         yaml = YAML(typ="safe")
@@ -246,6 +306,17 @@ class Config:
                 for old, new in legacy_names.items():
                     if old in stage and new not in stage:
                         stage[new] = stage.pop(old)
+        # League paths travel with their YAML instead of depending on the
+        # shell's current directory. Absolute paths remain untouched.
+        config_dir = os.path.dirname(os.path.abspath(path))
+        for opponent in data.get("league_opponents") or []:
+            if not isinstance(opponent, dict):
+                continue
+            for key in ("checkpoint", "config"):
+                value = opponent.get(key)
+                if value and isinstance(value, str) and not os.path.isabs(value):
+                    opponent[key] = os.path.normpath(
+                        os.path.join(config_dir, value))
         known = {f.name for f in fields(cls)}
         unknown = [k for k in data if k not in known]
         if unknown:

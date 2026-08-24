@@ -56,7 +56,7 @@ run through a small transformer with two heads: one picks the move, the other es
 is winning.
 
 - **Policy–value transformer** — pre-norm self-attention over board + temporal tokens; emits per-cell move logits and a distributional (HL-Gauss) value. &nbsp;·&nbsp; `networks/transformer.py`
-- **Self-play PPO** — one network plays both sides; GAE, top-k advantage filtering, EMA weights for evaluation. &nbsp;·&nbsp; `train/ppo.py`
+- **PPO with self-play or a frozen-opponent league** — GAE, role-specific policy/critic sampling, EMA weights for evaluation. &nbsp;·&nbsp; `train/ppo.py`
 
 ## 📦 Install
 
@@ -91,6 +91,36 @@ python main.py --config configs/custom/L_7d_gae90.yaml
 are written to `checkpoints/<run_name>/`, alongside the exact config that produced them. Any
 `Config` field can be overridden on the CLI, e.g. `--num_envs 256`. `configs/` also holds
 map-size presets (`S` / `M` / `L` / `default`).
+
+### Frozen-opponent league (V2)
+
+League mode keeps the normal `main.py` workflow while training the learner against a
+weighted mixture of its current policy and frozen checkpoints. Only the learner's seat is
+placed in the PPO buffer; frozen opponents are inference-only. Half of the environment
+lanes use each player position, and an opponent is selected for a configurable block of
+iterations to avoid mixing incompatible model shapes inside a batch.
+
+Add this to a training YAML:
+
+```yaml
+league_enabled: true
+league_self_play_weight: 0.40
+league_opponent_switch_every: 10
+league_opponents:
+  - name: strong_3m
+    checkpoint: ../snapshots/strong_3m.eqx
+    config: ../snapshots/strong_3m_config.yaml
+    weight: 0.25
+  - name: strong_8m
+    checkpoint: ../snapshots/strong_8m.eqx
+    config: ../snapshots/strong_8m_config.yaml
+    weight: 0.35
+```
+
+Checkpoint and config paths are resolved relative to the YAML file. Different transformer
+sizes can share a league as long as they use the same external board size and action
+protocol. Set `league_enabled: false` (or omit the league fields) for ordinary two-seat
+self-play.
 
 ## 🕹️ Evaluate / play
 

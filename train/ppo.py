@@ -12,6 +12,7 @@ import equinox as eqx
 from generals.core.env import GeneralsEnv
 from train.rewards import win_lose_reward
 from train.rollout_selfplay import collect_rollout as collect_rollout_self
+from train.rollout_league import collect_rollout as collect_rollout_league
 from train.evaluations import periodic_eval, EvalCtx
 from evals.agent import Agent
 from evals.ref_eval import load_refs
@@ -339,6 +340,58 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
     greedy_fn = bundle["greedy_action"]
     value_loss_fn = make_value_loss_fn(cfg)
 
+    league_enabled = cfg.league_enabled
+    if league_enabled and num_devices != 1:
+        raise ValueError(
+            "V2 league rollout currently supports one training device; "
+            "standard self-play remains multi-device")
+
+    league_choices = []
+    if league_enabled:
+        if cfg.league_self_play_weight > 0:
+            league_choices.append({
+                "name": "current_self",
+                "weight": float(cfg.league_self_play_weight),
+                "agent": None,
+                "bundle": bundle,
+            })
+        for spec in cfg.league_opponent_specs:
+            checkpoint_path = os.path.abspath(spec.checkpoint)
+            config_path = os.path.abspath(
+                spec.config
+                or os.path.join(os.path.dirname(checkpoint_path), "config.yaml")
+            )
+            if not os.path.isfile(checkpoint_path):
+                raise FileNotFoundError(
+                    f"league checkpoint does not exist: {checkpoint_path}")
+            if not os.path.isfile(config_path):
+                raise FileNotFoundError(
+                    f"league config does not exist: {config_path}")
+            opponent = Agent.load(checkpoint_path, config_path)
+            if opponent.pad_to != cfg.pad_to:
+                raise ValueError(
+                    f"league opponent {checkpoint_path!r} uses pad_to="
+                    f"{opponent.pad_to}, learner uses pad_to={cfg.pad_to}")
+            league_choices.append({
+                "name": spec.name or opponent.name,
+                "weight": float(spec.weight),
+                "agent": opponent,
+                "bundle": opponent.bundle,
+            })
+        total_weight = sum(choice["weight"] for choice in league_choices)
+        league_probabilities = jnp.asarray([
+            choice["weight"] / total_weight for choice in league_choices
+        ])
+        print(
+            "League opponents: "
+            + ", ".join(
+                f"{choice['name']}={choice['weight'] / total_weight:.0%}"
+                for choice in league_choices
+            )
+        )
+    else:
+        league_probabilities = None
+
     # Keep a size-one leading device axis on single GPU so the remainder of the
     # training loop (metrics, EMA, checkpoints) is shared with multi-GPU. The
     # actual computation uses jit, not pmap, which avoids an unnecessary and
@@ -346,6 +399,13 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
     single_device = num_devices == 1
     def _with_device_axis(tree):
         return jax.tree.map(lambda x: x[None], tree)
+
+    def _batched_obs_state_for(network_bundle):
+        single = network_bundle["init_obs_state"](grid_size, cfg.pad_to)
+        return jax.tree.map(
+            lambda x: jnp.tile(x, (num_envs, *([1] * x.ndim))),
+            single,
+        )
 
     # Partition network for data parallelism; on one GPU these are simply
     # arrays with a retained leading size-one axis.
@@ -380,13 +440,22 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
 
     # Initialize per-network observation state (batched across envs, replicated across devices)
     single_state = init_obs_state_fn(grid_size, cfg.pad_to)
-    batched_obs_state = jax.tree.map(lambda x: jnp.tile(x, (num_envs, *([1] * x.ndim))), single_state)
+    batched_obs_state = jax.tree.map(
+        lambda x: jnp.tile(x, (num_envs, *([1] * x.ndim))),
+        single_state,
+    )
     if single_device:
         obs_state_p0 = _with_device_axis(batched_obs_state)
         obs_state_p1 = _with_device_axis(batched_obs_state)
     else:
         obs_state_p0 = jax.device_put_replicated(batched_obs_state, jax.devices())
         obs_state_p1 = jax.device_put_replicated(batched_obs_state, jax.devices())
+
+    # Stable per-lane seats prevent learner/opponent observation memories from
+    # swapping identities. Alternating lanes balances both player positions.
+    league_seats = jnp.arange(num_envs, dtype=jnp.int32) % 2
+    active_league_choice = -1
+    active_opponent_name = "self-play"
 
     # Per-device PRNG keys
     keys = jrandom.split(key, num_devices)
@@ -512,7 +581,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         return jax.tree.map(lambda x: x[0], opt_state)
 
     # Role-specific sampling: top-k policy terms, full-distribution critic.
-    per_device_total = cfg.num_steps * 2 * num_envs
+    rollout_seats = 1 if league_enabled else 2
+    per_device_total = cfg.num_steps * rollout_seats * num_envs
     if per_device_total % cfg.minibatch_size != 0:
         raise ValueError(
             "full-distribution critic requires the per-device rollout size "
@@ -690,7 +760,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         snapshot_eval_pool=snapshot_eval_pool,
     )
 
-    mode_str = "self-play"
+    mode_str = "league" if league_enabled else "self-play"
     print(f"Training ({mode_str}, {num_devices} device(s))...")
     if curriculum_stages:
         initial_stage = curriculum_stages[current_stage_idx]
@@ -760,7 +830,11 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                     jrandom.split(reinit_key, num_devices), pool_rep)
                 if single_device:
                     obs_state_p0 = _with_device_axis(batched_obs_state)
-                    obs_state_p1 = _with_device_axis(batched_obs_state)
+                    opponent_state = batched_obs_state
+                    if league_enabled and active_league_choice >= 0:
+                        opponent_state = _batched_obs_state_for(
+                            league_choices[active_league_choice]["bundle"])
+                    obs_state_p1 = _with_device_axis(opponent_state)
                 else:
                     obs_state_p0 = jax.device_put_replicated(batched_obs_state, jax.devices())
                     obs_state_p1 = jax.device_put_replicated(batched_obs_state, jax.devices())
@@ -780,11 +854,70 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             frac = min((it + iter_offset) / cfg.gamma_anneal_iters, 1.0)
             current_gamma = cfg.gamma + (cfg.gamma_end - cfg.gamma) * frac
 
-        # Collect rollout — pmapped across devices
+        # Pick one homogeneous opponent for a block. This keeps large batches
+        # efficient and causes at most one compilation per opponent shape.
+        if league_enabled and (
+            active_league_choice < 0
+            or it % cfg.league_opponent_switch_every == 0
+        ):
+            key, league_choice_key = jrandom.split(key)
+            new_choice = int(jrandom.choice(
+                league_choice_key,
+                len(league_choices),
+                p=league_probabilities,
+            ))
+            if new_choice != active_league_choice:
+                active_league_choice = new_choice
+                choice = league_choices[active_league_choice]
+                active_opponent_name = choice["name"]
+                opponent_batched_state = _batched_obs_state_for(
+                    choice["bundle"])
+                # A newly selected policy must not inherit another opponent's
+                # fog/history memory. Learner memory and live games continue.
+                obs_state_p1 = _with_device_axis(opponent_batched_state)
+                print(
+                    f"LEAGUE opponent -> {active_opponent_name} "
+                    f"(global iter {it + iter_offset})"
+                )
+
+        # Collect rollout.
         t_rollout = time.time()
         gamma_rep = jnp.full(num_devices, current_gamma)
-        states, rollout_data, keys, obs_state_p0, obs_state_p1 = p_rollout_self(
-            params, states, keys, obs_state_p0, obs_state_p1, pool_rep, gamma_rep)
+        if league_enabled:
+            choice = league_choices[active_league_choice]
+            learner_network = eqx.combine(
+                jax.tree.map(lambda x: x[0], params), static)
+            opponent_network = (
+                learner_network
+                if choice["agent"] is None
+                else choice["agent"].network
+            )
+            league_result = collect_rollout_league(
+                jax.tree.map(lambda x: x[0], states),
+                env,
+                learner_network,
+                opponent_network,
+                keys[0],
+                cfg.num_steps,
+                jax.tree.map(lambda x: x[0], obs_state_p0),
+                jax.tree.map(lambda x: x[0], obs_state_p1),
+                reward_fn,
+                augment_fn,
+                choice["bundle"]["augment_obs"],
+                gamma_rep[0],
+                league_seats,
+                pool=jax.tree.map(lambda x: x[0], pool_rep),
+            )
+            (
+                states,
+                rollout_data,
+                keys,
+                obs_state_p0,
+                obs_state_p1,
+            ) = _with_device_axis(league_result)
+        else:
+            states, rollout_data, keys, obs_state_p0, obs_state_p1 = p_rollout_self(
+                params, states, keys, obs_state_p0, obs_state_p1, pool_rep, gamma_rep)
         jax.block_until_ready(states)
         t_rollout = time.time() - t_rollout
 
@@ -793,7 +926,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         del rollout_data
         dones = terminated | truncated
 
-        # Episode stats from p0 perspective (summed across all devices)
+        # Standard self-play uses its p0 half; league data is already entirely
+        # from the learner's perspective and has exactly num_envs lanes.
         dones_p0 = dones[:, :, :num_envs]
         terminated_p0 = terminated[:, :, :num_envs]
         winners_p0 = winners[:, :, :num_envs]
@@ -929,7 +1063,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         wr = wins / max(eps, 1)
         lr = losses / max(eps, 1)
         dr = draws / max(eps, 1)
-        samples_per_iter = num_devices * 2 * num_envs * cfg.num_steps
+        samples_per_iter = (
+            num_devices * rollout_seats * num_envs * cfg.num_steps)
         sps = samples_per_iter / elapsed
 
         total_steps_p0 = float(dones_p0.size)
@@ -937,6 +1072,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
 
         wall = int(time.time() - train_start)
         hh, mm, ss = wall // 3600, wall % 3600 // 60, wall % 60
+        opponent_log = (
+            f"Opp: {active_opponent_name} | " if league_enabled else "")
         print(
             f"[{hh:02d}:{mm:02d}:{ss:02d}] Iter {it + 1:3d}/{cfg.num_iters} | Loss: {float(m['total_loss']):.4f} | "
             f"PG: {float(m['policy_loss']):.4f} | "
@@ -956,6 +1093,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             f"LR: {current_lr:.1e} | "
             f"EntCoef: {current_ent_coef:.2e} | MagCoef: {current_magnet_coef:.2e} | "
             f"CastleCoef: {current_castle_magnet_coef:.2e} | "
+            f"{opponent_log}"
             f"SPS: {sps:.0f} | {elapsed:.2f}s (rollout {t_rollout:.2f}s, ppo {t_ppo:.2f}s)"
         )
 
@@ -1014,6 +1152,11 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             "train/lr": current_lr,
             "train/gamma": current_gamma,
         }
+        if league_enabled:
+            log_metrics.update({
+                "league/opponent_index": active_league_choice,
+                "league/learner_data_seats": 1.0,
+            })
         if curriculum_stages:
             active_stage = curriculum_stages[current_stage_idx]
             log_metrics.update({

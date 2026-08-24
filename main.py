@@ -110,7 +110,9 @@ def main():
     network = build_network(cfg, net_key)
 
     # LR schedule
-    data_mult = 2  # self-play: data from both player seats
+    # Standard self-play trains both seats. League mode deliberately trains
+    # only the learner-controlled seat, regardless of opponent type.
+    data_mult = 1 if cfg.league_enabled else 2
     steps_per_iter = cfg.num_epochs * (data_mult * cfg.num_envs * cfg.num_steps // cfg.minibatch_size)
 
     if cfg.lr_schedule == "power_law":
