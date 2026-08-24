@@ -92,6 +92,12 @@ Intermediate and non-EMA `.eqx` checkpoints are intentionally excluded.
 python main.py --config configs/custom/L_7d_gae90.yaml
 ```
 
+The integrated V2 competition run is:
+
+```bash
+python main.py --config configs/competition_v2_9m_league_50k.yaml
+```
+
 `L_7d_gae90` is the config behind the released agent. Checkpoints (a regular and an EMA copy)
 are written to `checkpoints/<run_name>/`, alongside the exact config that produced them. Any
 `Config` field can be overridden on the CLI, e.g. `--num_envs 256`. `configs/` also holds

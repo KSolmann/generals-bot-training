@@ -1,0 +1,154 @@
+run_name: competition_v2_9m_league_50k
+mode: competition
+
+# Exact competition rules; only general spawn distance changes by stage.
+curriculum:
+  - min_generals_distance: 2
+    max_generals_distance: 6
+  - win_rate_threshold: 0.60
+    min_generals_distance: 6
+    max_generals_distance: 10
+  - win_rate_threshold: 0.60
+    min_generals_distance: 10
+    max_generals_distance: 16
+  - win_rate_threshold: 0.60
+    min_generals_distance: 14
+    max_generals_distance: 22
+  - win_rate_threshold: 0.60
+    min_generals_distance: 17
+    max_generals_distance: 1000
+
+pad_to: 21
+min_grid_size: 18
+max_grid_size: 21
+truncation: 1200
+pool_size: 10000
+reset_pool_every: 10
+
+# 8.87M parameter V2: factorized policy + efficient local stem + derived
+# competition planes. Historical history_transformer checkpoints remain valid
+# as frozen opponents because they retain their own network/config adapters.
+network: feature_conv_factorized_history_transformer
+depth: 6
+embed_dim: 352
+n_head: 8
+ff_factor: 3
+patch_size: 3
+conv_dim: 128
+use_bf16: true
+symmetry_augmentation: true
+tactical_verification: true
+
+num_envs: 128
+num_steps: 128
+num_iters: 50000
+minibatch_size: 1024
+num_epochs: 1
+
+gamma: 1.0
+gae_lambda: 0.90
+clip_eps: 0.20
+vf_coef: 0.50
+target_kl: 0.02
+adv_top_frac: 0.25
+max_grad_norm: 0.267
+
+# Strong, long early scaffold. It fades for the second half so the model can
+# outperform the heuristic rather than becoming a permanent clone of it.
+magnet_coef_start: 0.015
+magnet_coef_end: 0.0005
+magnet_coef_decay_iters: 25000
+magnet_schedule_offset: 0
+
+# Rare castle-approved states get their own globally normalized teacher term.
+# There is no per-game castle cap; PPO outcomes decide when extra builds pay.
+castle_training: true
+castle_magnet_coef_start: 0.030
+castle_magnet_coef_end: 0.0
+castle_magnet_decay_iters: 15000
+castle_magnet_schedule_offset: 0
+castle_teacher_min_margin: 0.5
+
+ent_schedule: power_law
+ent_coef_start: 0.05
+ent_power: 0.20
+ent_coef_min: 0.003
+
+lr: 0.0001
+lr_schedule: power_law
+lr_power_law_numerator: 0.5
+lr_power_law_exponent: 1.1
+lr_power_law_min: 0.000005
+lr_power_law_max: 0.0001
+
+# Start learnable: 2k current-self warmup, then introduce the frozen target
+# mixture over 8k global iterations. Target weights sum to one.
+league_enabled: true
+league_self_play_weight: 0.45
+league_opponent_switch_every: 10
+league_frozen_warmup_iters: 2000
+league_frozen_ramp_iters: 8000
+league_opponents:
+  - name: 3m_drawfix_25k
+    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_final.eqx
+    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/config.yaml
+    weight: 0.08
+  - name: 3m_castle_28k
+    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/competition_3m_magnet_28k_castle_reintro_final.eqx
+    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/config.yaml
+    weight: 0.08
+  - name: 8m_10k_regular
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_10000.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    weight: 0.10
+  - name: 8m_15k_regular
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_15000.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    weight: 0.12
+  - name: 8m_16_5k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_16500.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    weight: 0.17
+
+eval_every: 50
+eval_every_after: 100
+eval_games: 128
+eval_ema_only: false
+benchmark_seed: 12345
+expander_eval_every: 500
+expander_eval_games: 64
+
+# Both current and EMA are evaluated against both regular and EMA historical
+# models. Each mapping reconstructs the opponent with its original architecture.
+snapshot_eval_every: 500
+snapshot_eval_games: 8
+snapshot_eval_both: true
+snapshot_eval_use_ema: true
+snapshot_eval_include_previous: true
+snapshot_eval_checkpoints:
+  - name: 3m_drawfix_25k
+    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_final.eqx
+    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/config.yaml
+  - name: 3m_castle_28k
+    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/competition_3m_magnet_28k_castle_reintro_final.eqx
+    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/config.yaml
+  - name: 8m_10k_regular
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_10000.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+  - name: 8m_15k_regular
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_15000.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+  - name: 8m_16_5k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_16500.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+
+ref_eval_every: 0
+ckpt_every: 250
+save_every: 250
+json_log_every: 1
+
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04
