@@ -466,7 +466,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         network = eqx.combine(params, static)
         return collect_rollout_self(
             states, env, network, key, cfg.num_steps, osp0, osp1,
-            grid_size, reward_fn, augment_fn, reset_fn, gamma, pool=pool_r)
+            grid_size, reward_fn, augment_fn, reset_fn, gamma,
+            symmetry_augmentation=cfg.symmetry_augmentation, pool=pool_r)
     if single_device:
         def _single_rollout(params_r, states_r, keys_r, osp0_r, osp1_r, pool_r, gamma_r):
             net = eqx.combine(jax.tree.map(lambda x: x[0], params_r), static)
@@ -474,6 +475,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 jax.tree.map(lambda x: x[0], states_r), env, net, keys_r[0], cfg.num_steps,
                 jax.tree.map(lambda x: x[0], osp0_r), jax.tree.map(lambda x: x[0], osp1_r),
                 grid_size, reward_fn, augment_fn, reset_fn, gamma_r[0],
+                symmetry_augmentation=cfg.symmetry_augmentation,
                 pool=jax.tree.map(lambda x: x[0], pool_r))
             return _with_device_axis(result)
         p_rollout_self = jax.jit(_single_rollout)
@@ -762,6 +764,11 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
 
     mode_str = "league" if league_enabled else "self-play"
     print(f"Training ({mode_str}, {num_devices} device(s))...")
+    if cfg.symmetry_augmentation:
+        print(
+            "Rollout symmetry: random D4 transforms enabled "
+            "(actions inverted before env.step)"
+        )
     if curriculum_stages:
         initial_stage = curriculum_stages[current_stage_idx]
         logger.log(0, {
@@ -906,6 +913,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 choice["bundle"]["augment_obs"],
                 gamma_rep[0],
                 league_seats,
+                symmetry_augmentation=cfg.symmetry_augmentation,
                 pool=jax.tree.map(lambda x: x[0], pool_rep),
             )
             (

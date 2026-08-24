@@ -9,6 +9,11 @@ import jax.random as jrandom
 from generals.core.game import get_observation
 from networks import obs_to_array, reset_done_envs
 from networks.castle_mask import full_action_mask
+from networks.symmetry import (
+    inverse_transform_action,
+    transform_action_mask,
+    transform_augmented_observation,
+)
 
 
 def _select_seat(player0, player1, learner_is_player0):
@@ -48,6 +53,7 @@ def _learner_winners(environment_winners, learner_is_player0):
         "reward_fn",
         "learner_augment_fn",
         "opponent_augment_fn",
+        "symmetry_augmentation",
     ),
 )
 def collect_rollout(
@@ -64,6 +70,7 @@ def collect_rollout(
     opponent_augment_fn,
     gamma,
     learner_seat,
+    symmetry_augmentation=False,
     pool=None,
 ):
     """Collect trajectories from only the learner-controlled seat.
@@ -121,15 +128,31 @@ def collect_rollout(
 
         # Keep the two policy calls independent. This supports unlike model
         # sizes and, later, unlike observation stems without padding weights.
-        keys = jrandom.split(key, 2 * num_envs + 1)
-        key = keys[0]
+        if symmetry_augmentation:
+            keys = jrandom.split(key, 3 * num_envs + 1)
+            key = keys[0]
+            symmetry_codes = jax.vmap(
+                lambda k: jrandom.randint(k, (), 0, 8)
+            )(keys[1:num_envs + 1])
+            learner_aug = jax.vmap(transform_augmented_observation)(
+                learner_aug, symmetry_codes)
+            learner_masks = jax.vmap(transform_action_mask)(
+                learner_masks, symmetry_codes)
+            learner_keys = keys[num_envs + 1:2 * num_envs + 1]
+            opponent_keys = keys[2 * num_envs + 1:]
+        else:
+            keys = jrandom.split(key, 2 * num_envs + 1)
+            key = keys[0]
+            symmetry_codes = jnp.zeros(num_envs, dtype=jnp.int32)
+            learner_keys = keys[1:num_envs + 1]
+            opponent_keys = keys[num_envs + 1:]
         learner_actions, learner_values, learner_logprobs, _, _, _ = jax.vmap(
             learner_network, in_axes=(0, 0, 0, 0, None)
         )(
             learner_aug,
             learner_masks,
             learner_temporal,
-            keys[1:num_envs + 1],
+            learner_keys,
             None,
         )
         opponent_actions, _, _, _, _, _ = jax.vmap(
@@ -138,16 +161,20 @@ def collect_rollout(
             opponent_aug,
             opponent_masks,
             opponent_temporal,
-            keys[num_envs + 1:],
+            opponent_keys,
             None,
         )
+
+        learner_environment_actions = jax.vmap(
+            inverse_transform_action, in_axes=(0, None, 0)
+        )(learner_actions, learner_aug.shape[-1], symmetry_codes)
 
         action_seat_mask = jnp.broadcast_to(
             learner_is_player0, (num_envs,))[:, None]
         actions_player0 = jnp.where(
-            action_seat_mask, learner_actions, opponent_actions)
+            action_seat_mask, learner_environment_actions, opponent_actions)
         actions_player1 = jnp.where(
-            action_seat_mask, opponent_actions, learner_actions)
+            action_seat_mask, opponent_actions, learner_environment_actions)
         environment_actions = jnp.stack(
             [actions_player0, actions_player1], axis=1)
         timesteps, new_states = jax.vmap(step_fn)(states, environment_actions)
@@ -249,7 +276,17 @@ def collect_rollout(
         ],
         axis=1,
     )
-    boot_keys = jrandom.split(final_key, num_envs)
+    boot_keys = jrandom.split(
+        final_key, 2 * num_envs if symmetry_augmentation else num_envs)
+    if symmetry_augmentation:
+        boot_symmetry_codes = jax.vmap(
+            lambda k: jrandom.randint(k, (), 0, 8)
+        )(boot_keys[:num_envs])
+        boot_aug = jax.vmap(transform_augmented_observation)(
+            boot_aug, boot_symmetry_codes)
+        boot_masks = jax.vmap(transform_action_mask)(
+            boot_masks, boot_symmetry_codes)
+        boot_keys = boot_keys[num_envs:]
     _, final_values, _, _, _, _ = jax.vmap(
         learner_network, in_axes=(0, 0, 0, 0, None)
     )(boot_aug, boot_masks, boot_temporal, boot_keys, None)

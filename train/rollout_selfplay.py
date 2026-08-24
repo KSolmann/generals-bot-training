@@ -8,6 +8,11 @@ from functools import partial
 
 from generals.core.game import get_observation
 from networks.castle_mask import full_action_mask
+from networks.symmetry import (
+    inverse_transform_action,
+    transform_action_mask,
+    transform_augmented_observation,
+)
 
 from networks import (
     obs_to_array,
@@ -117,9 +122,10 @@ def collect_rollout_split(states, env, network, key, num_steps, obs_state_p0, ob
                     terminated, truncated, winners, owned_castles), key, final_osp0, final_osp1
 
 
-@jax.jit(static_argnames=["env", "num_steps", "grid_size", "reward_fn", "augment_fn", "reset_fn"])
+@jax.jit(static_argnames=["env", "num_steps", "grid_size", "reward_fn", "augment_fn", "reset_fn", "symmetry_augmentation"])
 def collect_rollout(states, env, network, key, num_steps, obs_state_p0, obs_state_p1,
-                    grid_size, reward_fn, augment_fn, reset_fn, gamma, pool=None):
+                    grid_size, reward_fn, augment_fn, reset_fn, gamma,
+                    symmetry_augmentation=False, pool=None):
     """Collect rollout with self-play: same network plays both sides.
 
     Concatenates both players into a single 2N batch for obs processing,
@@ -150,13 +156,30 @@ def collect_rollout(states, env, network, key, num_steps, obs_state_p0, obs_stat
         # Extract temporal data from obs state for network
         temporal = jnp.stack([new_osp.opponent_army_history, new_osp.opponent_land_history], axis=1)
 
-        keys = jrandom.split(key, 2 * n + 1)
-        key = keys[0]
+        if symmetry_augmentation:
+            keys = jrandom.split(key, 4 * n + 1)
+            key = keys[0]
+            symmetry_codes = jax.vmap(
+                lambda k: jrandom.randint(k, (), 0, 8)
+            )(keys[1:2 * n + 1])
+            obs_aug = jax.vmap(transform_augmented_observation)(
+                obs_aug, symmetry_codes)
+            masks = jax.vmap(transform_action_mask)(masks, symmetry_codes)
+            policy_keys = keys[2 * n + 1:]
+        else:
+            keys = jrandom.split(key, 2 * n + 1)
+            key = keys[0]
+            symmetry_codes = jnp.zeros(2 * n, dtype=jnp.int32)
+            policy_keys = keys[1:]
         actions, vals, lps, _, _, _ = jax.vmap(network, in_axes=(0, 0, 0, 0, None))(
-            obs_aug, masks, temporal, keys[1:], None)
+            obs_aug, masks, temporal, policy_keys, None)
+
+        environment_actions_flat = jax.vmap(
+            inverse_transform_action, in_axes=(0, None, 0)
+        )(actions, grid_size, symmetry_codes)
 
         # Split actions for env.step: needs (N, 2, 5)
-        a0, a1 = actions[:n], actions[n:]
+        a0, a1 = environment_actions_flat[:n], environment_actions_flat[n:]
         env_actions = jnp.stack([a0, a1], axis=1)
         timesteps, new_states = jax.vmap(step_fn)(states, env_actions)
 
@@ -209,9 +232,19 @@ def collect_rollout(states, env, network, key, num_steps, obs_state_p0, obs_stat
     boot_arr = jax.vmap(obs_to_array)(boot_obs)
     boot_masks = jax.vmap(full_action_mask)(boot_obs)
     boot_aug, boot_osp = jax.vmap(augment_fn)(boot_arr, last_osp)
+    boot_aug = boot_aug.astype(jnp.bfloat16)
     boot_temporal = jnp.stack([boot_osp.opponent_army_history, boot_osp.opponent_land_history], axis=1)
 
-    boot_keys = jrandom.split(final_key, 2 * n)
+    boot_keys = jrandom.split(final_key, 4 * n if symmetry_augmentation else 2 * n)
+    if symmetry_augmentation:
+        boot_symmetry_codes = jax.vmap(
+            lambda k: jrandom.randint(k, (), 0, 8)
+        )(boot_keys[:2 * n])
+        boot_aug = jax.vmap(transform_augmented_observation)(
+            boot_aug, boot_symmetry_codes)
+        boot_masks = jax.vmap(transform_action_mask)(
+            boot_masks, boot_symmetry_codes)
+        boot_keys = boot_keys[2 * n:]
     _, final_val, _, _, _, _ = jax.vmap(network, in_axes=(0, 0, 0, 0, None))(
         boot_aug, boot_masks, boot_temporal, boot_keys, None)
 

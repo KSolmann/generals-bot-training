@@ -74,6 +74,7 @@ class Config:
     league_self_play_weight: float = 0.35
     league_opponents: Optional[list] = None
     league_opponent_switch_every: int = 10
+    symmetry_augmentation: bool = False  # exact random D4 transform per rollout lane
 
     # PPO
     num_epochs: int = 2
