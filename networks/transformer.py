@@ -655,6 +655,7 @@ class FeatureConvFactorizedHistoryTransformer(
     """Conv-factorized policy with explicit competition feature planes."""
 
     engineered_channels: int = eqx.field(static=True)
+    tactical_verification: bool = eqx.field(static=True)
 
     def __init__(
         self,
@@ -672,6 +673,7 @@ class FeatureConvFactorizedHistoryTransformer(
         num_bins: int = 51,
         v_min: float = -10.0,
         v_max: float = 10.0,
+        tactical_verification: bool = False,
         *,
         key,
     ):
@@ -694,6 +696,7 @@ class FeatureConvFactorizedHistoryTransformer(
             key=base_key,
         )
         self.engineered_channels = 12
+        self.tactical_verification = tactical_verification
         self.local_stem = LocalConvStem(
             self.n_channels + self.engineered_channels,
             conv_dim,
@@ -706,9 +709,73 @@ class FeatureConvFactorizedHistoryTransformer(
         return net.local_stem(jnp.concatenate([obs_norm, features], axis=0))
 
 
+def _destination_planes(values):
+    """At each source cell, gather destination values for U/D/L/R."""
+    return jnp.stack([
+        jnp.pad(values, ((1, 0), (0, 0)))[:-1],
+        jnp.pad(values, ((0, 1), (0, 0)))[1:],
+        jnp.pad(values, ((0, 0), (1, 0)))[:, :-1],
+        jnp.pad(values, ((0, 0), (0, 1)))[:, 1:],
+    ])
+
+
+def tactical_verified_action(logits, obs, mask, pad_to):
+    """Override greedy choice only for an exact visible general win.
+
+    Before deathtouch, the moving army must strictly beat the visible general
+    stack, matching the engine capture rule. From turn 800, any legal move that
+    executes onto the enemy general is a win. Fogged remembered generals are
+    excluded because their current ownership/army is not known.
+    """
+    height, width = obs.shape[-2:]
+    mask_h, mask_w = mask.shape[:2]
+    padded_mask = jnp.pad(
+        mask,
+        ((0, height - mask_h), (0, width - mask_w), (0, 0)),
+        constant_values=False,
+    )
+    enemy_general = (
+        (obs[6] > 0.5) & (obs[11] > 0.5)
+    ).astype(jnp.float32)
+    destination_is_general = _destination_planes(enemy_general) > 0.5
+    destination_army = _destination_planes(obs[2])
+    source_army = obs[1]
+    full_army = jnp.maximum(source_army - 1.0, 0.0)
+    half_army = jnp.floor(source_army / 2.0)
+    moving_armies = jnp.concatenate([
+        jnp.broadcast_to(full_army, (4, height, width)),
+        jnp.broadcast_to(half_army, (4, height, width)),
+    ])
+    targets = jnp.concatenate(
+        [destination_is_general, destination_is_general])
+    defenders = jnp.concatenate([destination_army, destination_army])
+    legal_moves = jnp.concatenate([
+        jnp.transpose(padded_mask[..., :4], (2, 0, 1)),
+        jnp.transpose(padded_mask[..., :4], (2, 0, 1)),
+    ])
+    deathtouch_active = obs[14, 0, 0] >= 800.0
+    winning_moves = (
+        legal_moves
+        & targets
+        & (deathtouch_active | (moving_armies > defenders))
+    )
+    forced = jnp.zeros((10, height, width), dtype=jnp.bool_)
+    forced = forced.at[:8].set(winning_moves)
+
+    shaped_logits = logits.reshape(10, pad_to, pad_to)
+    winning_index = jnp.argmax(
+        jnp.where(forced, shaped_logits, -jnp.inf).reshape(-1))
+    ordinary_index = jnp.argmax(logits)
+    chosen_index = jnp.where(jnp.any(winning_moves), winning_index, ordinary_index)
+    return decode_action(chosen_index, pad_to)
+
+
 # ---- Shared greedy/sample functions ----
 
 def greedy_action_transformer(network, obs, mask, temporal_data):
     """Select action greedily (argmax) for the transformer policy-value network."""
     logits, _, _ = network._forward(obs, mask, temporal_data)
+    if getattr(network, "tactical_verification", False):
+        return tactical_verified_action(
+            logits, obs, mask, network.pad_to)
     return decode_action(jnp.argmax(logits), network.pad_to)

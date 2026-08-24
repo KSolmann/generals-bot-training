@@ -60,6 +60,7 @@ def get_network_bundle(name: str) -> dict:
 _NET_CFG_FIELDS = [
     "depth", "embed_dim", "n_head", "ff_factor", "patch_size", "conv_dim",
     "use_bf16", "value_loss", "num_bins", "v_min", "v_max",
+    "tactical_verification",
 ]
 
 

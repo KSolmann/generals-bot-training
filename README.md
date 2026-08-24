@@ -61,6 +61,7 @@ is winning.
 - **Optional local board stem** — `conv_factorized_history_transformer` adds an efficient pointwise/depthwise/pointwise residual mixer before patching. At `conv_dim: 128`, the former 8.56M architecture is 8.87M parameters rather than paying for dense 3×3 convolutions.
 - **Optional competition features** — `feature_conv_factorized_history_transformer` derives mobility, build legality/cost, frontier contact, visible threat, production phase, deathtouch phase, and stable army-scale planes inside the learner. Historical opponents keep their original 38-channel adapter.
 - **Exact symmetry augmentation** — `symmetry_augmentation: true` applies a random D4 board transform during rollout, transforms masks/directions/builds with it, and inverts sampled actions before `env.step`. PPO therefore stores the matching transformed action and old log-probability instead of using an invalid post-hoc rotation.
+- **Conservative tactical verification** — `tactical_verification: true` changes greedy inference only when a legal move is an exact win on a currently visible enemy general (including the turn-800 deathtouch rule). It does not veto sacrifices or impose a hand-written material policy.
 
 ## 📦 Install
 

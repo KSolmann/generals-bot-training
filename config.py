@@ -75,6 +75,8 @@ class Config:
     league_opponents: Optional[list] = None
     league_opponent_switch_every: int = 10
     symmetry_augmentation: bool = False  # exact random D4 transform per rollout lane
+    tactical_verification: bool = False  # force exact visible general wins at inference
+    tactical_verification: bool = False  # force exact visible general wins at inference
 
     # PPO
     num_epochs: int = 2
