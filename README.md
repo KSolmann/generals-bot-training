@@ -58,6 +58,7 @@ is winning.
 - **Policy–value transformer** — pre-norm self-attention over board + temporal tokens; emits per-cell move logits and a distributional (HL-Gauss) value. &nbsp;·&nbsp; `networks/transformer.py`
 - **PPO with self-play or a frozen-opponent league** — GAE, role-specific policy/critic sampling, EMA weights for evaluation. &nbsp;·&nbsp; `train/ppo.py`
 - **Optional factorized policy** — `factorized_history_transformer` chooses a source (or pass), then a legal move/split/build mode. It preserves the flat competition action protocol without giving cells with more legal directions extra source probability.
+- **Optional local board stem** — `conv_factorized_history_transformer` adds an efficient pointwise/depthwise/pointwise residual mixer before patching. At `conv_dim: 128`, the former 8.56M architecture is 8.87M parameters rather than paying for dense 3×3 convolutions.
 
 ## 📦 Install
 

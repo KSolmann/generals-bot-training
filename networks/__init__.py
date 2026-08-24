@@ -4,6 +4,7 @@ import inspect
 
 from networks import transformer, common
 from networks.transformer import (
+    ConvFactorizedHistoryTransformer,
     FactorizedHistoryTransformer,
     HistoryTransformer,
     greedy_action_transformer,
@@ -24,6 +25,13 @@ NETWORK_REGISTRY = {
     },
     "factorized_history_transformer": {
         "cls": FactorizedHistoryTransformer,
+        "init_obs_state": common.init_obs_state,
+        "augment_obs": common.augment_obs,
+        "reset_obs_state": common.reset_obs_state,
+        "greedy_action": transformer.greedy_action_transformer,
+    },
+    "conv_factorized_history_transformer": {
+        "cls": ConvFactorizedHistoryTransformer,
         "init_obs_state": common.init_obs_state,
         "augment_obs": common.augment_obs,
         "reset_obs_state": common.reset_obs_state,

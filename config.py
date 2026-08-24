@@ -58,7 +58,7 @@ class Config:
     n_head: int = 8
     ff_factor: int = 4
     patch_size: int = 1
-    conv_dim: int = 256
+    conv_dim: int = 128  # local-stem width; 128 keeps the 8M model under 9M params
     use_bf16: bool = False
 
     # Rollouts
@@ -241,6 +241,10 @@ class Config:
             raise ValueError("minibatch_size must be positive")
         if not 0.0 < self.adv_top_frac <= 1.0:
             raise ValueError("adv_top_frac must be in the interval (0, 1]")
+        if self.conv_dim <= 0:
+            raise ValueError("conv_dim must be positive")
+        if self.conv_dim <= 0:
+            raise ValueError("conv_dim must be positive")
 
         # Self-play contributes both seats on each device. V2 performs one
         # full-distribution critic pass, so silently dropping a partial final

@@ -234,8 +234,11 @@ class HistoryTransformer(eqx.Module):
             obs_norm = obs_norm.astype(jnp.bfloat16)
             temporal_data = temporal_data.astype(jnp.bfloat16)
 
+        spatial_features = self._spatial_features(net, obs_norm)
+
         # Patchify: (C, p, p) -> (n_patches, C*M*M)
-        x = obs_norm.reshape(self.n_channels, gp, M, gp, M)
+        feature_channels = spatial_features.shape[0]
+        x = spatial_features.reshape(feature_channels, gp, M, gp, M)
         x = x.transpose(1, 3, 0, 2, 4).reshape(gp * gp, -1)
 
         # Embed each patch token
@@ -255,6 +258,11 @@ class HistoryTransformer(eqx.Module):
         value_embedding = x[0]
         patch_embeddings = x[3:]  # skip value + 2 temporal tokens
         return net, value_embedding, patch_embeddings
+
+    def _spatial_features(self, net, obs_norm):
+        """Legacy identity stem; newer architectures can add local processing."""
+        del net
+        return obs_norm
 
     def _forward(self, obs, mask, temporal_data, allow_pass=True):
         """Shared forward trunk -> (flat masked action logits, value, value_aux).
@@ -450,6 +458,99 @@ class FactorizedHistoryTransformer(HistoryTransformer):
             mask_penalties,
         )
         return action_log_probs, value, value_aux
+
+
+class LocalConvStem(eqx.Module):
+    """Efficient residual local mixer for board observations."""
+
+    input_projection: eqx.nn.Conv2d
+    depthwise: eqx.nn.Conv2d
+    norm: eqx.nn.GroupNorm
+    channel_mixer: eqx.nn.Conv2d
+    conv_dim: int = eqx.field(static=True)
+
+    def __init__(self, in_channels: int, conv_dim: int, *, key):
+        input_key, depthwise_key, mixer_key = jax.random.split(key, 3)
+        self.conv_dim = conv_dim
+        self.input_projection = eqx.nn.Conv2d(
+            in_channels, conv_dim, 1, key=input_key)
+        self.depthwise = eqx.nn.Conv2d(
+            conv_dim,
+            conv_dim,
+            3,
+            padding=1,
+            groups=conv_dim,
+            key=depthwise_key,
+        )
+        group_count = max(
+            group for group in range(1, min(16, conv_dim) + 1)
+            if conv_dim % group == 0
+        )
+        self.norm = eqx.nn.GroupNorm(group_count, conv_dim)
+        self.channel_mixer = eqx.nn.Conv2d(
+            conv_dim, conv_dim, 1, key=mixer_key)
+
+    def __call__(self, obs):
+        residual = jax.nn.silu(self.input_projection(obs))
+        local = self.depthwise(residual)
+        local = jax.nn.silu(self.norm(local))
+        local = self.channel_mixer(local)
+        return jax.nn.silu(residual + local)
+
+
+class ConvFactorizedHistoryTransformer(FactorizedHistoryTransformer):
+    """Factorized transformer preceded by a lightweight local conv stem."""
+
+    local_stem: LocalConvStem
+    conv_dim: int = eqx.field(static=True)
+
+    def __init__(
+        self,
+        grid_size: int = 24,
+        pad_to: int = None,
+        history_size: int = 7,
+        patch_size: int = 1,
+        depth: int = 6,
+        embed_dim: int = 256,
+        n_head: int = 8,
+        ff_factor: int = 4,
+        conv_dim: int = 128,
+        use_bf16: bool = False,
+        value_loss: str = "mse",
+        num_bins: int = 51,
+        v_min: float = -10.0,
+        v_max: float = 10.0,
+        *,
+        key,
+    ):
+        base_key, stem_key, embed_key = jax.random.split(key, 3)
+        super().__init__(
+            grid_size=grid_size,
+            pad_to=pad_to,
+            history_size=history_size,
+            patch_size=patch_size,
+            depth=depth,
+            embed_dim=embed_dim,
+            n_head=n_head,
+            ff_factor=ff_factor,
+            use_bf16=use_bf16,
+            value_loss=value_loss,
+            num_bins=num_bins,
+            v_min=v_min,
+            v_max=v_max,
+            key=base_key,
+        )
+        self.conv_dim = conv_dim
+        self.local_stem = LocalConvStem(
+            self.n_channels, conv_dim, key=stem_key)
+        self.embedder = eqx.nn.Linear(
+            conv_dim * patch_size * patch_size,
+            embed_dim,
+            key=embed_key,
+        )
+
+    def _spatial_features(self, net, obs_norm):
+        return net.local_stem(obs_norm)
 
 
 # ---- Shared greedy/sample functions ----
