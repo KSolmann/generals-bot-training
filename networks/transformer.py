@@ -5,6 +5,12 @@ import jax.numpy as jnp
 import equinox as eqx
 from jaxtyping import Array
 
+from generals.modifiers.build_castles import (
+    BASE_COST,
+    PROXIMITY_DECAY,
+    PROXIMITY_PENALTY,
+    PROXIMITY_RADIUS,
+)
 from networks.common import decode_action, encode_action, prepare_action_mask, normalize_observations
 
 
@@ -221,7 +227,7 @@ class HistoryTransformer(eqx.Module):
         self.temporal_type_embed = jax.random.normal(keys[3 + depth + 3], (2, embed_dim)) * 0.02
 
 
-    def _encode(self, obs, temporal_data):
+    def _encode(self, obs, temporal_data, mask=None):
         """Run the shared observation trunk and return value/board tokens."""
         p = self.pad_to
         M = self.patch_size
@@ -234,7 +240,7 @@ class HistoryTransformer(eqx.Module):
             obs_norm = obs_norm.astype(jnp.bfloat16)
             temporal_data = temporal_data.astype(jnp.bfloat16)
 
-        spatial_features = self._spatial_features(net, obs_norm)
+        spatial_features = self._spatial_features(net, obs_norm, mask)
 
         # Patchify: (C, p, p) -> (n_patches, C*M*M)
         feature_channels = spatial_features.shape[0]
@@ -259,9 +265,9 @@ class HistoryTransformer(eqx.Module):
         patch_embeddings = x[3:]  # skip value + 2 temporal tokens
         return net, value_embedding, patch_embeddings
 
-    def _spatial_features(self, net, obs_norm):
+    def _spatial_features(self, net, obs_norm, mask):
         """Legacy identity stem; newer architectures can add local processing."""
-        del net
+        del net, mask
         return obs_norm
 
     def _forward(self, obs, mask, temporal_data, allow_pass=True):
@@ -275,7 +281,7 @@ class HistoryTransformer(eqx.Module):
         mask_prep = prepare_action_mask(
             mask, p, allow_pass=allow_pass)  # float32, contains -1e9
         net, value_embedding, patch_embeddings = self._encode(
-            obs, temporal_data)
+            obs, temporal_data, mask)
 
         # Value head
         value_raw = net.value_head(value_embedding)
@@ -434,7 +440,7 @@ class FactorizedHistoryTransformer(HistoryTransformer):
         mask_penalties = prepare_action_mask(
             mask, p, allow_pass=allow_pass)
         net, value_embedding, patch_embeddings = self._encode(
-            obs, temporal_data)
+            obs, temporal_data, mask)
 
         value_raw = net.value_head(value_embedding)
         if self.use_bf16:
@@ -549,8 +555,155 @@ class ConvFactorizedHistoryTransformer(FactorizedHistoryTransformer):
             key=embed_key,
         )
 
-    def _spatial_features(self, net, obs_norm):
+    def _spatial_features(self, net, obs_norm, mask):
+        del mask
         return net.local_stem(obs_norm)
+
+
+def _four_neighbor_max(values):
+    padded = jnp.pad(values, 1)
+    height, width = values.shape
+    return jnp.maximum.reduce(jnp.stack([
+        padded[0:height, 1:width + 1],
+        padded[2:height + 2, 1:width + 1],
+        padded[1:height + 1, 0:width],
+        padded[1:height + 1, 2:width + 2],
+    ]))
+
+
+def _known_castle_price(obs_norm):
+    """Approximate live build price from remembered owned structures."""
+    owned = obs_norm[10] > 0.5
+    structures = owned & ((obs_norm[6] > 0.5) | (obs_norm[7] > 0.5))
+    structures = structures.astype(jnp.float32)
+    height, width = structures.shape
+    radius = PROXIMITY_RADIUS
+    padded = jnp.pad(structures, radius)
+    cost = jnp.full((height, width), BASE_COST, dtype=jnp.float32)
+    for dr in range(-radius, radius + 1):
+        for dc in range(-radius, radius + 1):
+            surcharge = (
+                PROXIMITY_PENALTY
+                - PROXIMITY_DECAY * (abs(dr) + abs(dc))
+            )
+            if surcharge > 0:
+                cost = cost + surcharge * padded[
+                    radius + dr:radius + dr + height,
+                    radius + dc:radius + dc + width,
+                ]
+    return jnp.log1p(cost) / 6.0
+
+
+def engineered_board_features(obs_norm, action_mask):
+    """Competition-relevant derived planes for the V2 spatial stem.
+
+    Inputs use the legacy normalized observation so frozen opponents retain
+    their exact adapter. The features expose quantities that otherwise require
+    several transformer layers to reconstruct from raw planes.
+    """
+    height, width = obs_norm.shape[1:]
+    mask_h, mask_w = action_mask.shape[:2]
+    padded_mask = jnp.pad(
+        action_mask,
+        ((0, height - mask_h), (0, width - mask_w), (0, 0)),
+        constant_values=False,
+    )
+
+    friendly_army = obs_norm[1] * 50.0
+    visible_enemy_army = obs_norm[2] * 50.0
+    owned = obs_norm[10]
+    opponent = obs_norm[11]
+    mountains = obs_norm[8]
+    passable_nonowned = (1.0 - owned) * (1.0 - mountains)
+
+    log_friendly = jnp.log1p(friendly_army) / 6.0
+    log_enemy = jnp.log1p(visible_enemy_army) / 6.0
+    movable_surplus = jnp.maximum(friendly_army - 1.0, 0.0) / 50.0
+    local_army_balance = (
+        (friendly_army - visible_enemy_army)
+        / jnp.maximum(friendly_army + visible_enemy_army, 1.0)
+    )
+    mobility = padded_mask[..., :4].sum(axis=-1).astype(jnp.float32) / 4.0
+    build_legal = padded_mask[..., 4].astype(jnp.float32)
+    frontier = owned * (_four_neighbor_max(passable_nonowned) > 0.5)
+    enemy_adjacent = owned * (_four_neighbor_max(opponent) > 0.5)
+
+    # normalize_observations divides raw timestep by 50.
+    deathtouch_active = jnp.broadcast_to(
+        obs_norm[14, 0, 0] >= 16.0, (height, width)).astype(jnp.float32)
+    production_angle = 2.0 * jnp.pi * obs_norm[15]
+
+    return jnp.stack([
+        log_friendly,
+        log_enemy,
+        movable_surplus,
+        local_army_balance,
+        mobility,
+        build_legal,
+        frontier,
+        enemy_adjacent,
+        deathtouch_active,
+        jnp.sin(production_angle),
+        jnp.cos(production_angle),
+        _known_castle_price(obs_norm),
+    ])
+
+
+class FeatureConvFactorizedHistoryTransformer(
+    ConvFactorizedHistoryTransformer
+):
+    """Conv-factorized policy with explicit competition feature planes."""
+
+    engineered_channels: int = eqx.field(static=True)
+
+    def __init__(
+        self,
+        grid_size: int = 24,
+        pad_to: int = None,
+        history_size: int = 7,
+        patch_size: int = 1,
+        depth: int = 6,
+        embed_dim: int = 256,
+        n_head: int = 8,
+        ff_factor: int = 4,
+        conv_dim: int = 128,
+        use_bf16: bool = False,
+        value_loss: str = "mse",
+        num_bins: int = 51,
+        v_min: float = -10.0,
+        v_max: float = 10.0,
+        *,
+        key,
+    ):
+        base_key, feature_stem_key = jax.random.split(key)
+        super().__init__(
+            grid_size=grid_size,
+            pad_to=pad_to,
+            history_size=history_size,
+            patch_size=patch_size,
+            depth=depth,
+            embed_dim=embed_dim,
+            n_head=n_head,
+            ff_factor=ff_factor,
+            conv_dim=conv_dim,
+            use_bf16=use_bf16,
+            value_loss=value_loss,
+            num_bins=num_bins,
+            v_min=v_min,
+            v_max=v_max,
+            key=base_key,
+        )
+        self.engineered_channels = 12
+        self.local_stem = LocalConvStem(
+            self.n_channels + self.engineered_channels,
+            conv_dim,
+            key=feature_stem_key,
+        )
+
+    def _spatial_features(self, net, obs_norm, mask):
+        features = engineered_board_features(obs_norm, mask).astype(
+            obs_norm.dtype)
+        return net.local_stem(jnp.concatenate([obs_norm, features], axis=0))
 
 
 # ---- Shared greedy/sample functions ----
