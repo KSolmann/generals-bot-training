@@ -34,7 +34,9 @@ BUILD = 2            # action pass-field value meaning "build at (row, col)"
 BASE_COST = 35
 PROXIMITY_PENALTY = 14   # surcharge at distance 0, fading by...
 PROXIMITY_DECAY = 2      # ...this much per manhattan step (zero from d=7)
-_RADIUS = (PROXIMITY_PENALTY - 1) // PROXIMITY_DECAY  # farthest d with a surcharge
+PROXIMITY_RADIUS = (
+    PROXIMITY_PENALTY - 1
+) // PROXIMITY_DECAY  # farthest Manhattan distance with a surcharge
 
 
 def strip_neutral_castles(grid: jnp.ndarray) -> jnp.ndarray:
@@ -47,19 +49,23 @@ def build_cost_grid(state: game.GameState, player_idx: int) -> jnp.ndarray:
 
     35 everywhere, plus max(0, 14 - 2d) for each own structure at manhattan
     distance d. Computed as a sum of shifted copies of the structure mask —
-    the surcharge kernel only spans d <= _RADIUS, so this is ~85 cheap adds.
+    the surcharge kernel only spans d <= PROXIMITY_RADIUS, so this is ~85
+    cheap adds.
     """
     H, W = state.armies.shape
     own = state.ownership[player_idx]
     structures = ((state.castles | state.generals) & own).astype(jnp.int32)
-    padded = jnp.pad(structures, _RADIUS)
+    padded = jnp.pad(structures, PROXIMITY_RADIUS)
 
     cost = jnp.full((H, W), BASE_COST, dtype=jnp.int32)
-    for di in range(-_RADIUS, _RADIUS + 1):
-        for dj in range(-_RADIUS, _RADIUS + 1):
+    for di in range(-PROXIMITY_RADIUS, PROXIMITY_RADIUS + 1):
+        for dj in range(-PROXIMITY_RADIUS, PROXIMITY_RADIUS + 1):
             surcharge = PROXIMITY_PENALTY - PROXIMITY_DECAY * (abs(di) + abs(dj))
             if surcharge > 0:
-                shifted = padded[_RADIUS + di:_RADIUS + di + H, _RADIUS + dj:_RADIUS + dj + W]
+                shifted = padded[
+                    PROXIMITY_RADIUS + di:PROXIMITY_RADIUS + di + H,
+                    PROXIMITY_RADIUS + dj:PROXIMITY_RADIUS + dj + W,
+                ]
                 cost = cost + surcharge * shifted
     return cost
 

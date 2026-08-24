@@ -97,7 +97,9 @@ class Config:
     castle_magnet_schedule_offset: int = -1
     castle_teacher_min_margin: float = 0.5
     target_kl: float = 0.02
-    adv_top_frac: float = 0.25  # fraction of samples to keep by |advantage|
+    # Policy terms use the most decisive |advantage| samples. The critic is
+    # deliberately trained on the complete rollout distribution.
+    adv_top_frac: float = 0.25
 
     # Value loss
     value_loss: str = "mse"    # "mse" or "ce" (HL-Gauss categorical)
@@ -178,6 +180,48 @@ class Config:
                 object.__setattr__(self, f.name, float(val))
             elif f.type in (int, Optional[int]) and not isinstance(val, int):
                 object.__setattr__(self, f.name, int(val))
+
+        self.validate()
+
+    def validate(self) -> None:
+        """Reject configurations that would produce invalid/empty updates."""
+        if self.num_envs <= 0 or self.num_steps <= 0:
+            raise ValueError("num_envs and num_steps must both be positive")
+        if self.minibatch_size <= 0:
+            raise ValueError("minibatch_size must be positive")
+        if not 0.0 < self.adv_top_frac <= 1.0:
+            raise ValueError("adv_top_frac must be in the interval (0, 1]")
+
+        # Self-play contributes both seats on each device. V2 performs one
+        # full-distribution critic pass, so silently dropping a partial final
+        # minibatch would bias the state distribution again.
+        per_device_total = self.num_steps * 2 * self.num_envs
+        if per_device_total % self.minibatch_size != 0:
+            raise ValueError(
+                "num_steps * 2 * num_envs must be divisible by "
+                f"minibatch_size (got {per_device_total} and "
+                f"{self.minibatch_size})"
+            )
+        policy_samples = int(per_device_total * self.adv_top_frac)
+        policy_samples = (
+            policy_samples // self.minibatch_size
+        ) * self.minibatch_size
+        if policy_samples == 0:
+            raise ValueError(
+                "adv_top_frac retains fewer than one complete minibatch; "
+                f"increase it to at least "
+                f"{self.minibatch_size / per_device_total:.6g}"
+            )
+
+        if self.value_loss not in ("mse", "ce"):
+            raise ValueError("value_loss must be either 'mse' or 'ce'")
+        if self.value_loss == "ce":
+            if self.num_bins < 2:
+                raise ValueError("num_bins must be at least 2 for CE value loss")
+            if self.v_min >= self.v_max:
+                raise ValueError("v_min must be smaller than v_max")
+            if self.hl_sigma <= 0:
+                raise ValueError("hl_sigma must be positive")
 
     @classmethod
     def from_yaml(cls, path: str) -> "Config":

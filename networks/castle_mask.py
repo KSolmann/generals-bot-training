@@ -1,9 +1,13 @@
 """Exact castle build price and legality as jittable JAX operations."""
 import jax.numpy as jnp
 
-BASE_CASTLE_PRICE = 35
-CROWD_RADIUS = 7
-CROWD_SURCHARGE = 14
+from generals.modifiers.build_castles import (
+    BASE_COST,
+    PROXIMITY_DECAY,
+    PROXIMITY_PENALTY,
+    PROXIMITY_RADIUS,
+)
+
 # Keep the training mask faithful to the environment's legality rule. Bots may
 # still learn that spending their last armies is strategically bad, but legal
 # actions must not be hidden from PPO by a hand-written reserve heuristic.
@@ -19,12 +23,15 @@ def castle_price_map(obs) -> jnp.ndarray:
     """
     height, width = obs.armies.shape
     structures = ((obs.generals | obs.castles) & obs.owned_cells).astype(jnp.int32)
-    radius = CROWD_RADIUS - 1
+    radius = PROXIMITY_RADIUS
     padded = jnp.pad(structures, radius)
-    cost = jnp.full((height, width), BASE_CASTLE_PRICE, dtype=jnp.int32)
+    cost = jnp.full((height, width), BASE_COST, dtype=jnp.int32)
     for dr in range(-radius, radius + 1):
         for dc in range(-radius, radius + 1):
-            surcharge = CROWD_SURCHARGE - 2 * (abs(dr) + abs(dc))
+            surcharge = (
+                PROXIMITY_PENALTY
+                - PROXIMITY_DECAY * (abs(dr) + abs(dc))
+            )
             if surcharge > 0:
                 shifted = padded[
                     radius + dr:radius + dr + height,

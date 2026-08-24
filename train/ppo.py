@@ -130,9 +130,15 @@ def make_value_loss_fn(cfg):
 
 def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
                ent_coef, magnet_coef, castle_magnet_coef, minibatch_size,
-               value_loss_fn, sample_idx, magnet_fn=None,
+               value_loss_fn, policy_idx, magnet_fn=None,
                castle_teacher_fn=None, axis_name="devices"):
-    """One PPO epoch: shuffle sample indices, then lax.scan gathering minibatches on-the-fly."""
+    """One PPO epoch with role-specific sample distributions.
+
+    Every rollout state trains the critic. Policy/entropy/magnet terms are
+    restricted to ``policy_idx`` (normally top-|advantage|), while the castle
+    teacher sees every state it approves. Each role is globally normalized so
+    rare teacher states are not diluted by full-distribution critic batches.
+    """
     obs, masks, temporal, actions, old_lps, advs, rets, train_mask = batch
     total = obs.shape[0] * obs.shape[1]
 
@@ -146,12 +152,31 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
     rets_f = rets.reshape(-1)
     mask_f = train_mask.reshape(-1)
 
-    # Shuffle indices only (not data — avoids creating full-size copies)
-    n_samples = sample_idx.shape[0]
+    # The update visits the complete rollout exactly once so the critic learns
+    # the real state distribution. A separate mask keeps policy filtering from
+    # leaking into value or castle-teacher training.
+    policy_mask_f = jnp.zeros(total, dtype=jnp.float32).at[policy_idx].set(1.0)
+    sample_idx = jnp.arange(total, dtype=jnp.int32)
+    n_samples = total
     num_batches = n_samples // minibatch_size
     perm = jrandom.permutation(key, n_samples)
     shuffled_idx = sample_idx[perm]
     idx_mb = shuffled_idx.reshape(num_batches, minibatch_size)
+
+    if castle_teacher_fn is None:
+        castle_targets_f = jnp.zeros(total, dtype=jnp.int32)
+        castle_recommend_f = jnp.zeros(total, dtype=jnp.float32)
+    else:
+        castle_targets_f, castle_recommend_f = jax.vmap(castle_teacher_fn)(
+            obs_f, masks_f)
+        castle_recommend_f = castle_recommend_f.astype(jnp.float32)
+
+    policy_count = jnp.sum(policy_mask_f * mask_f)
+    value_count = jnp.sum(mask_f)
+    castle_count = jnp.sum(castle_recommend_f * mask_f)
+    policy_scale = num_batches / jnp.maximum(policy_count, 1.0)
+    value_scale = num_batches / jnp.maximum(value_count, 1.0)
+    castle_scale = num_batches / jnp.maximum(castle_count, 1.0)
 
     def scan_body(carry, mb_idx):
         network, opt_state = carry
@@ -163,9 +188,12 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
         mb_advs = advs_f[mb_idx]
         mb_rets = rets_f[mb_idx]
         mb_mask = mask_f[mb_idx]
+        mb_policy_mask = policy_mask_f[mb_idx] * mb_mask
+        mb_castle_targets = castle_targets_f[mb_idx]
+        mb_castle_recommend = castle_recommend_f[mb_idx] * mb_mask
 
         def loss_fn(net):
-            def single_loss(o, m, td, a, old_lp, adv, ret):
+            def single_loss(o, m, td, a, old_lp, adv, ret, castle_target):
                 _, val, lp, ent, val_aux, p_dist = net(o, m, td, None, a)
                 log_ratio = lp - old_lp
                 ratio = jnp.exp(log_ratio)
@@ -185,67 +213,78 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
                         p_dist * jnp.log(magnet_fn(o, m) + 1e-10)
                     )
                 )
-                if castle_teacher_fn is None:
-                    castle_target = jnp.int32(0)
-                    castle_recommend = jnp.asarray(False)
-                else:
-                    castle_target, castle_recommend = castle_teacher_fn(o, m)
                 castle_teacher_prob = p_dist[castle_target]
                 castle_imitation_loss = -jnp.log(castle_teacher_prob + 1e-10)
-                total = (
-                    policy_loss + vf_coef * value_loss
-                    - ent_coef * ent + magnet_coef * magnet_kl
-                )
-                return total, {
+                return {
                     "policy_loss": policy_loss, "value_loss": value_loss, "entropy": ent,
                     "clip_fraction": clipped, "approx_kl": approx_kl, "ratio": ratio,
                     "log_ratio": log_ratio, "lp": lp, "old_lp": old_lp,
                     "magnet_kl": magnet_kl,
                     "castle_imitation_loss": castle_imitation_loss,
                     "castle_teacher_prob": castle_teacher_prob,
-                    "castle_recommend": castle_recommend.astype(jnp.float32),
                 }
 
-            all_losses, s = jax.vmap(single_loss)(
+            s = jax.vmap(single_loss)(
                 mb_obs, mb_masks, mb_temporal, mb_actions, mb_old_lps, mb_advs, mb_rets,
+                mb_castle_targets,
             )
-            # Keep a generic sample mask in the loss interface. Competition
-            # draws now have valid terminal advantages, so the caller uses 1s.
-            masked_losses = all_losses * mb_mask
-            mean_base_loss = masked_losses.sum() / jnp.maximum(mb_mask.sum(), 1.0)
-            castle_mask = s["castle_recommend"] * mb_mask
-            castle_count = castle_mask.sum()
+
+            # Scale each minibatch so the mean of the reported minibatch
+            # metrics equals the full role-specific mean. This is especially
+            # important for sparse castle recommendations.
+            policy_loss = (
+                s["policy_loss"] * mb_policy_mask).sum() * policy_scale
+            value_loss = (s["value_loss"] * mb_mask).sum() * value_scale
+            entropy = (s["entropy"] * mb_policy_mask).sum() * policy_scale
+            magnet_kl = (
+                s["magnet_kl"] * mb_policy_mask).sum() * policy_scale
             castle_loss = (
-                (s["castle_imitation_loss"] * castle_mask).sum()
-                / jnp.maximum(castle_count, 1.0)
-            )
-            mean_loss = mean_base_loss + castle_magnet_coef * castle_loss
+                s["castle_imitation_loss"] * mb_castle_recommend
+            ).sum() * castle_scale
             castle_prob = (
-                (s["castle_teacher_prob"] * castle_mask).sum()
-                / jnp.maximum(castle_count, 1.0)
+                s["castle_teacher_prob"] * mb_castle_recommend
+            ).sum() * castle_scale
+            mean_loss = (
+                policy_loss + vf_coef * value_loss
+                - ent_coef * entropy + magnet_coef * magnet_kl
+                + castle_magnet_coef * castle_loss
             )
+
+            def policy_mean(values):
+                return (values * mb_policy_mask).sum() * policy_scale
+
+            neg_inf = jnp.asarray(-jnp.inf, dtype=s["approx_kl"].dtype)
+            pos_inf = jnp.asarray(jnp.inf, dtype=s["approx_kl"].dtype)
             # Per-minibatch summary; key name carries the cross-minibatch
             # reduction (max_*/min_* -> max/min, else mean).
             stats = {
                 "total_loss": mean_loss,
-                "policy_loss": s["policy_loss"].mean(),
-                "value_loss": s["value_loss"].mean(),
-                "entropy": s["entropy"].mean(),
-                "clip_fraction": s["clip_fraction"].mean(),
-                "approx_kl": s["approx_kl"].mean(),
-                "mean_ratio": s["ratio"].mean(),
-                "magnet_kl": s["magnet_kl"].mean(),
+                "policy_loss": policy_loss,
+                "value_loss": value_loss,
+                "entropy": entropy,
+                "clip_fraction": policy_mean(s["clip_fraction"]),
+                "approx_kl": policy_mean(s["approx_kl"]),
+                "mean_ratio": policy_mean(s["ratio"]),
+                "magnet_kl": magnet_kl,
                 "castle_imitation_loss": castle_loss,
-                "castle_teacher_rate": castle_mask.mean(),
+                "castle_teacher_rate": mb_castle_recommend.mean(),
                 "castle_teacher_prob": castle_prob,
-                "max_kl": s["approx_kl"].max(),
-                "max_ratio": s["ratio"].max(),
-                "min_log_ratio": s["log_ratio"].min(),
-                "max_log_ratio": s["log_ratio"].max(),
-                "min_lp": s["lp"].min(),
-                "max_lp": s["lp"].max(),
-                "min_old_lp": s["old_lp"].min(),
-                "max_old_lp": s["old_lp"].max(),
+                "max_kl": jnp.where(
+                    mb_policy_mask > 0, s["approx_kl"], neg_inf).max(),
+                "max_ratio": jnp.where(
+                    mb_policy_mask > 0, s["ratio"], neg_inf).max(),
+                "min_log_ratio": jnp.where(
+                    mb_policy_mask > 0, s["log_ratio"], pos_inf).min(),
+                "max_log_ratio": jnp.where(
+                    mb_policy_mask > 0, s["log_ratio"], neg_inf).max(),
+                "min_lp": jnp.where(
+                    mb_policy_mask > 0, s["lp"], pos_inf).min(),
+                "max_lp": jnp.where(
+                    mb_policy_mask > 0, s["lp"], neg_inf).max(),
+                "min_old_lp": jnp.where(
+                    mb_policy_mask > 0, s["old_lp"], pos_inf).min(),
+                "max_old_lp": jnp.where(
+                    mb_policy_mask > 0, s["old_lp"], neg_inf).max(),
             }
             return mean_loss, stats
 
@@ -472,10 +511,25 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         """Extract single-device optimizer state from replicated (device 0)."""
         return jax.tree.map(lambda x: x[0], opt_state)
 
-    # Sample filtering: top-k by |advantage|
+    # Role-specific sampling: top-k policy terms, full-distribution critic.
     per_device_total = cfg.num_steps * 2 * num_envs
+    if per_device_total % cfg.minibatch_size != 0:
+        raise ValueError(
+            "full-distribution critic requires the per-device rollout size "
+            "to be divisible by minibatch_size"
+        )
     n_keep = int(per_device_total * cfg.adv_top_frac)
     n_keep = (n_keep // cfg.minibatch_size) * cfg.minibatch_size
+    if n_keep == 0:
+        raise ValueError(
+            "adv_top_frac retained zero complete policy minibatches")
+    print(
+        "Update sampling: "
+        f"policy top-|adv| {n_keep}/{per_device_total} "
+        f"({n_keep / per_device_total:.1%}), "
+        f"critic {per_device_total}/{per_device_total} (100%), "
+        "castle teacher all approved states"
+    )
 
     def _top_idx(advs):
         flat_advs = advs.reshape(-1)

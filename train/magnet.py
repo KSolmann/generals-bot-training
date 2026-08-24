@@ -3,6 +3,13 @@
 import jax
 import jax.numpy as jnp
 
+from generals.modifiers.build_castles import (
+    BASE_COST,
+    PROXIMITY_DECAY,
+    PROXIMITY_PENALTY,
+    PROXIMITY_RADIUS,
+)
+
 # Augmented obs channel indices
 _OWN_ARMY = 1
 _ENEMY_ARMY = 2
@@ -165,12 +172,15 @@ def competition_magnet(
 
     # Exact live price formula from the modifier, reconstructed from augmented
     # observation channels so the magnet remains a pure (obs, mask) function.
-    radius = 6
+    radius = PROXIMITY_RADIUS
     padded = jnp.pad(structures.astype(jnp.float32), radius)
-    price = jnp.full((H, W), 35.0)
+    price = jnp.full((H, W), float(BASE_COST))
     for dr in range(-radius, radius + 1):
         for dc in range(-radius, radius + 1):
-            surcharge = 14 - 2 * (abs(dr) + abs(dc))
+            surcharge = (
+                PROXIMITY_PENALTY
+                - PROXIMITY_DECAY * (abs(dr) + abs(dc))
+            )
             if surcharge > 0:
                 price = price + surcharge * padded[
                     radius + dr:radius + dr + H,

@@ -85,6 +85,9 @@ def main():
         cli_val = getattr(args, f.name)
         if cli_val is not None:
             object.__setattr__(cfg, f.name, cli_val)
+    # CLI overrides happen after dataclass construction, so validate the final
+    # effective configuration rather than only the YAML values.
+    cfg.validate()
 
     bundle = get_network_bundle(cfg.network)
     NetworkClass = bundle["cls"]
