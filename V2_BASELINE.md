@@ -1,10 +1,11 @@
-# Average Joe V2 baseline
+# Competition fork baseline
 
-This directory is the isolated development line for the V2 trainer and agent.
-The pre-V2 training tree remains unchanged at:
+This directory is the isolated development line for the competition trainer
+and agent.
+At baseline creation, the pre-V2 training tree was the sibling directory:
 
 ```text
-/workspaces/generals-bots/averagejoe_training
+../averagejoe_training
 ```
 
 ## Baseline provenance
@@ -28,32 +29,26 @@ Critical files matched their source byte-for-byte when this baseline was made:
 | `train/ppo.py` | `95b316e61e45c69c26da615db7b54fff9d84f33b985b23743fee30524be0bc8f` |
 | `train/rollout_selfplay.py` | `c3c6e6695dbe14008d7ff75608882fdfc11c67b9720bd26f95ea6b0058a825e9` |
 
-## Runtime environment
+## Historical runtime environment
 
-Use the established environment; do not create or install into a local V2
-environment:
-
-```bash
-source /workspaces/generals-bots/.venv/bin/activate
-cd /workspaces/generals-bots/averagejoe_training_v2
-```
-
-The accidental `averagejoe_training/.venv` is intentionally not used. At
-baseline creation, the established environment contained JAX/JAXlib 0.10.2,
-Equinox 0.13.8, Optax 0.2.8, NumPy 2.4.6, ruamel.yaml 0.19.1, and
-safetensors 0.8.0.
+At baseline creation, the development environment contained JAX/JAXlib 0.10.2,
+Equinox 0.13.8, Optax 0.2.8, NumPy 2.4.6, ruamel.yaml 0.19.1, and safetensors
+0.8.0. This is provenance, not a requirement to reproduce that machine's ROCm
+or WSL setup. See `README.md` for portable installation instructions.
 
 ## Legacy checkpoints
 
-Legacy checkpoints remain under:
+The original full legacy checkpoint collection was kept outside this
+repository under:
 
 ```text
-/workspaces/generals-bots/averagejoe_training/checkpoints
+../averagejoe_training/checkpoints
 ```
 
-They may be loaded by explicit path for compatibility tests or league
-opponents. V2 must never rewrite them. New runs write only beneath this
-directory's ignored `checkpoints/` directory.
+The five legacy models required by the integrated competition workflow are now bundled
+as inference-only weights under `opponents/`. Other historical checkpoints are
+not required. New runs write only beneath this repository's ignored
+`checkpoints/` directory.
 
 ## Baseline validation
 

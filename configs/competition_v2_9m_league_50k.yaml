@@ -25,7 +25,7 @@ truncation: 1200
 pool_size: 10000
 reset_pool_every: 10
 
-# 8.87M parameter V2: factorized policy + efficient local stem + derived
+# 8.87M parameter competition model: factorized policy + efficient local stem + derived
 # competition planes. Historical history_transformer checkpoints remain valid
 # as frozen opponents because they retain their own network/config adapters.
 network: feature_conv_factorized_history_transformer
@@ -90,24 +90,24 @@ league_frozen_warmup_iters: 2000
 league_frozen_ramp_iters: 8000
 league_opponents:
   - name: 3m_drawfix_25k
-    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_final.eqx
-    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/config.yaml
+    checkpoint: ../opponents/3m_drawfix_25k/model.eqx
+    config: ../opponents/3m_drawfix_25k/config.yaml
     weight: 0.08
   - name: 3m_castle_28k
-    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/competition_3m_magnet_28k_castle_reintro_final.eqx
-    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/config.yaml
+    checkpoint: ../opponents/3m_castle_28k/model.eqx
+    config: ../opponents/3m_castle_28k/config.yaml
     weight: 0.08
   - name: 8m_10k_regular
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_10000.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_10k/model.eqx
+    config: ../opponents/8m_10k/config.yaml
     weight: 0.10
   - name: 8m_15k_regular
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_15000.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_15k/model.eqx
+    config: ../opponents/8m_15k/config.yaml
     weight: 0.12
   - name: 8m_16_5k_ema
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_16500.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_16_5k_ema/model.eqx
+    config: ../opponents/8m_16_5k_ema/config.yaml
     weight: 0.17
 
 eval_every: 50
@@ -127,20 +127,20 @@ snapshot_eval_use_ema: true
 snapshot_eval_include_previous: true
 snapshot_eval_checkpoints:
   - name: 3m_drawfix_25k
-    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/competition_3m_magnet_25k_drawfix_final.eqx
-    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_25k_drawfix/config.yaml
+    checkpoint: ../opponents/3m_drawfix_25k/model.eqx
+    config: ../opponents/3m_drawfix_25k/config.yaml
   - name: 3m_castle_28k
-    checkpoint: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/competition_3m_magnet_28k_castle_reintro_final.eqx
-    config: ../../averagejoe_training/checkpoints/competition_3m_magnet_28k_castle_reintro/config.yaml
+    checkpoint: ../opponents/3m_castle_28k/model.eqx
+    config: ../opponents/3m_castle_28k/config.yaml
   - name: 8m_10k_regular
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_10000.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_10k/model.eqx
+    config: ../opponents/8m_10k/config.yaml
   - name: 8m_15k_regular
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_15000.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_15k/model.eqx
+    config: ../opponents/8m_15k/config.yaml
   - name: 8m_16_5k_ema
-    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_16500.eqx
-    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+    checkpoint: ../opponents/8m_16_5k_ema/model.eqx
+    config: ../opponents/8m_16_5k_ema/config.yaml
 
 ref_eval_every: 0
 ckpt_every: 250

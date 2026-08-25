@@ -1,6 +1,6 @@
-# Average Joe V2 diagrams
+# Generals bot training diagrams
 
-These diagrams document the V2 repository and selected competition model.
+These diagrams document the competition-training repository and selected model.
 GitHub renders the Mermaid blocks directly.
 
 - [Repository architecture](repository_architecture.md)

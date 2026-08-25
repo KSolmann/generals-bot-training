@@ -120,7 +120,7 @@ class Config:
     castle_magnet_schedule_offset: int = -1
     castle_teacher_min_margin: float = 0.5
     target_kl: float = 0.02
-    # Policy terms use the most decisive |advantage| samples. The critic is
+    # Policy terms use the highest signed-advantage samples. The critic is
     # deliberately trained on the complete rollout distribution.
     adv_top_frac: float = 0.25
 

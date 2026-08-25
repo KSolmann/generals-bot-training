@@ -74,7 +74,7 @@ def main():
     # TF32 matmul: free ~2x speedup on Ampere+ GPUs (H100/A100), no accuracy loss for training
     jax.config.update("jax_default_matmul_precision", "tensorfloat32")
 
-    print("AverageJoe startup: parsing configuration", flush=True)
+    print("Generals bot trainer: parsing configuration", flush=True)
     if _wsl_rocm_command_buffer_workaround:
         print("ROCm/WSL: XLA GPU command buffers disabled (LaunchGraph crash workaround)", flush=True)
     args = parse_args()
@@ -100,7 +100,7 @@ def main():
     else:
         print(f"Grid: {cfg.min_grid_size}x{cfg.min_grid_size} (padded to {cfg.pad_to}), Envs: {cfg.num_envs}")
     print(f"LR: {cfg.lr}")
-    print("AverageJoe startup: initializing JAX device", flush=True)
+    print("Generals bot trainer: initializing JAX device", flush=True)
     print(f"Devices ({jax.device_count()}): {jax.devices()}", flush=True)
     print()
 

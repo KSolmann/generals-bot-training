@@ -1,4 +1,4 @@
-# 8.87M V2 model architecture
+# 8.87M competition model architecture
 
 Selected network: `feature_conv_factorized_history_transformer`.
 

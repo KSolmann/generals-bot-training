@@ -1,8 +1,8 @@
-# Implemented V2 changes
+# Implemented competition-fork changes
 
 Legend:
 
-- Green: new V2 subsystem.
+- Green: new competition-fork subsystem.
 - Yellow: substantially changed inherited subsystem.
 - Grey: retained inherited foundation.
 - Blue: packaging and verification.
@@ -36,7 +36,7 @@ flowchart TD
     AGENT["Architecture-aware checkpoint loading"]:::changed
 
     PACK["Complete tracked generals/core package"]:::verify
-    TESTS["28 V2 tests and clean-clone verification"]:::verify
+    TESTS["28 fork tests and clean-clone verification"]:::verify
 
     YAML --> CFG --> MAIN
     MAIN --> ENGINE
@@ -77,7 +77,7 @@ flowchart TD
     classDef verify fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px;
 ```
 
-## Training populations introduced by V2
+## Training populations introduced by the competition fork
 
 ```mermaid
 flowchart TD

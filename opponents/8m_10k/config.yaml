@@ -1,0 +1,14 @@
+network: history_transformer
+pad_to: 21
+depth: 6
+embed_dim: 352
+n_head: 8
+ff_factor: 3
+patch_size: 3
+conv_dim: 256
+use_bf16: true
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04

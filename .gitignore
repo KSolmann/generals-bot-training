@@ -21,6 +21,11 @@ artifacts/
 training.jsonl
 wandb/
 
+# The five inference-only frozen opponents required by the integrated V2
+# recipe are repository assets, not generated training checkpoints.
+!opponents/
+!opponents/**/*.eqx
+
 # Crash and profiler output
 /core
 /core.*

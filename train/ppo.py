@@ -145,7 +145,7 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
     """One PPO epoch with role-specific sample distributions.
 
     Every rollout state trains the critic. Policy/entropy/magnet terms are
-    restricted to ``policy_idx`` (normally top-|advantage|), while the castle
+    restricted to ``policy_idx`` (normally top signed advantage), while the castle
     teacher sees every state it approves. Each role is globally normalized so
     rare teacher states are not diluted by full-distribution critic batches.
     """
@@ -600,7 +600,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         """Extract single-device optimizer state from replicated (device 0)."""
         return jax.tree.map(lambda x: x[0], opt_state)
 
-    # Role-specific sampling: top-k policy terms, full-distribution critic.
+    # Role-specific sampling: top signed-advantage policy terms,
+    # full-distribution critic.
     rollout_seats = 1 if league_enabled else 2
     per_device_total = cfg.num_steps * rollout_seats * num_envs
     if per_device_total % cfg.minibatch_size != 0:
@@ -615,7 +616,7 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             "adv_top_frac retained zero complete policy minibatches")
     print(
         "Update sampling: "
-        f"policy top-|adv| {n_keep}/{per_device_total} "
+        f"policy top-adv {n_keep}/{per_device_total} "
         f"({n_keep / per_device_total:.1%}), "
         f"critic {per_device_total}/{per_device_total} (100%), "
         "castle teacher all approved states"
@@ -623,7 +624,10 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
 
     def _top_idx(advs):
         flat_advs = advs.reshape(-1)
-        _, top_idx = jax.lax.top_k(jnp.abs(flat_advs), n_keep)
+        # AverageJoe's top-advantage filter ranks by signed predicted
+        # advantage. Do not use magnitude here: that would also retain the
+        # rollout's most strongly negative (worst-than-expected) actions.
+        _, top_idx = jax.lax.top_k(flat_advs, n_keep)
         return top_idx
     if single_device:
         _compute_top_idx = jax.jit(lambda advs: _with_device_axis(_top_idx(advs[0])))

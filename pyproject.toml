@@ -1,7 +1,7 @@
 [project]
-name = "average-joe"
+name = "generals-bot-training"
 version = "0.1.0"
-description = "JAX/Equinox self-play PPO agent for generals.io"
+description = "JAX/Equinox self-play and league training for a generals.io competition bot"
 requires-python = ">=3.11"
 dependencies = [
     "jax",
