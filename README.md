@@ -2,25 +2,25 @@
 
 Competition bot training code derived from the open-source Average Joe trainer
 and adapted for the pinned `generals-bots` competition rules. This repository
-contains the training code, required simulator, and frozen opponents used by
-the integrated league recipe.
+contains the training code, required simulator, standalone inference runtime,
+and one compact frozen reference opponent.
 
-The primary reproducible workflow is
-`configs/competition_v2_9m_league_50k.yaml`. Other files under `configs/` are
-retained as historical presets and templates; some refer to evaluation data or
-old checkpoints that are not bundled.
+The current clean experiment starts from
+`configs/competition_9m_abs25_selfplay_scratch.yaml`: self-play only, absolute
+top-25% advantage selection, no symmetry augmentation, and no castle or magnet
+shaping. Other files under `configs/` are retained as reproducible run presets
+and historical templates; some refer to local checkpoints that are not bundled.
 
 ## What is included
 
 - The required `generals` simulator and competition modifiers.
 - The competition feature/local-convolution/factorized transformer.
-- PPO self-play and frozen-opponent league training.
-- Signed top-25% advantage filtering for policy terms, with the critic trained
-  on the complete rollout distribution.
+- PPO self-play and optional frozen-opponent league training.
+- Configurable signed or absolute top-advantage filtering.
 - Castle-specialist training, exact symmetry augmentation, tactical
   verification, EMA checkpoints, and evaluation tools.
-- Five inference-only frozen opponents under `opponents/`. Optimizer states are
-  intentionally excluded.
+- One inference-only 3m castle reference model under `opponents/`. Its optimizer
+  state is intentionally excluded.
 
 Generated runs are written to `checkpoints/<run_name>/` and remain ignored by
 Git.
@@ -42,17 +42,18 @@ install the JAX build appropriate for their own CUDA, ROCm, WSL, or other
 accelerator setup before installing the project. No machine-specific ROCm
 environment is bundled or assumed.
 
-## Integrated competition run
+## Current clean self-play run
 
 From the repository root:
 
 ```bash
-python main.py --config configs/competition_v2_9m_league_50k.yaml
+python main.py --config configs/competition_9m_abs25_selfplay_scratch.yaml
 ```
 
-The YAML contains repository-relative paths to every required frozen opponent,
-so it does not depend on a sibling `averagejoe_training` checkout. Paths remain
-valid when the repository is cloned elsewhere.
+The committed preset is hardware-neutral. Scale `num_envs`, `num_steps`, and
+`minibatch_size` for the available accelerator. The paper-scale H100 experiment
+used command-line overrides of 512 environments, rollout length 512, minibatch
+size 1024, and one PPO epoch.
 
 The default recipe uses one training device. League mode places only the
 learner-controlled seat in the PPO buffer; current self-play or a frozen model
@@ -63,9 +64,10 @@ Any config field can be overridden on the command line. For example:
 
 ```bash
 python main.py \
-  --config configs/competition_v2_9m_league_50k.yaml \
-  --num_envs 96 \
-  --minibatch_size 768
+  --config configs/competition_9m_abs25_selfplay_scratch.yaml \
+  --num_envs 256 \
+  --num_steps 256 \
+  --minibatch_size 1024
 ```
 
 In league mode, `num_steps * num_envs` must be divisible by
@@ -94,21 +96,35 @@ latest complete regular/EMA pair, global iteration, and curriculum stage. The
 loader refuses to silently reset Adam on a resumed run unless
 `allow_fresh_optimizer_resume` is explicitly enabled.
 
-## Frozen opponents
+## Frozen reference opponent
 
-The integrated league and snapshot evaluations use:
+The only model artifact intentionally versioned with the repository is:
 
 ```text
-opponents/3m_drawfix_25k
 opponents/3m_castle_28k
-opponents/8m_10k
-opponents/8m_15k
-opponents/8m_16_5k_ema
 ```
 
-Each directory contains a network-only `model.eqx` and the minimal architecture
-config required to reconstruct it. These are training/evaluation assets, not
-competition submission bundles.
+It contains a network-only `model.eqx` and the minimal architecture config
+required to reconstruct it. Other checkpoints and opponents are local
+training/evaluation artifacts and remain ignored by Git.
+
+## Standalone export
+
+Export a supported checkpoint to the JAX-free submission runtime with:
+
+```bash
+/usr/bin/python3 scripts/export_checkpoint.py \
+  CHECKPOINT.eqx CONFIG.yaml agents/current_standalone/averagejoe_model.safetensors
+```
+
+The reusable `agents/current_standalone/` runtime requires NumPy, PyTorch, and
+safetensors, but not JAX. Generated weights and submission ZIPs are ignored.
+
+## CUDA cloud setup
+
+The reproducible NVIDIA/CUDA environment bootstrap and verification workflow
+are documented in `cloud/README.md`. Cloud training uses its isolated
+`.venv-cloud`; it does not modify the local WSL/ROCm installation.
 
 ## Evaluation and diagrams
 
@@ -120,6 +136,17 @@ python evals/eval_selfplay.py
 Architecture and repository diagrams are in `diagrams/`. Local JSONL metrics
 are written beside checkpoints. Weights & Biases logging is used only when a
 token exists at `.secrets/wandb_token.txt`.
+
+For a dependency-free live dashboard backed by the local JSONL log:
+
+```bash
+/usr/bin/python3 scripts/live_dashboard.py
+```
+
+Then open `http://127.0.0.1:8765`. Pass another `training.jsonl` as the first
+argument to inspect a different run. The dashboard is read-only and does not
+import JAX, so it can run alongside ROCm training without changing that
+environment.
 
 ## Licensing
 

@@ -1,4 +1,4 @@
-"""Export an AverageJoe HistoryTransformer checkpoint for the standalone bot.
+"""Export a supported AverageJoe transformer checkpoint for the standalone bot.
 
 Usage:
     python scripts/export_checkpoint.py CHECKPOINT.eqx CONFIG.yaml OUTPUT.safetensors
@@ -23,6 +23,12 @@ def _linear(tensors, prefix, layer):
     tensors[f"{prefix}.bias"] = np.asarray(layer.bias, dtype=np.float32)
 
 
+def _conv(tensors, prefix, layer):
+    tensors[f"{prefix}.weight"] = np.asarray(layer.weight, dtype=np.float32)
+    if layer.bias is not None:
+        tensors[f"{prefix}.bias"] = np.asarray(layer.bias, dtype=np.float32)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
@@ -31,21 +37,39 @@ def main():
     args = parser.parse_args()
 
     cfg = Config.from_yaml(str(args.config))
-    if cfg.network != "history_transformer":
-        parser.error(f"standalone export only supports history_transformer, got {cfg.network!r}")
+    supported = {
+        "history_transformer",
+        "feature_conv_factorized_history_transformer",
+    }
+    if cfg.network not in supported:
+        parser.error(
+            f"standalone export supports {sorted(supported)}, got {cfg.network!r}")
     net = Agent.from_config(str(args.checkpoint), cfg).network
 
     tensors = {
         "config": np.asarray([
             cfg.pad_to, cfg.patch_size, cfg.depth, cfg.embed_dim, cfg.n_head,
             cfg.ff_factor, 1 if cfg.use_bf16 else 0,
+            1 if cfg.network == "feature_conv_factorized_history_transformer" else 0,
+            getattr(cfg, "conv_dim", 0),
+            1 if getattr(cfg, "tactical_verification", False) else 0,
         ], dtype=np.int32),
         "value_token": np.asarray(net.value_token, dtype=np.float32),
         "pos_encoding": np.asarray(net.pos_encoding, dtype=np.float32),
         "temporal_type_embed": np.asarray(net.temporal_type_embed, dtype=np.float32),
     }
     _linear(tensors, "embedder", net.embedder)
-    _linear(tensors, "policy_head", net.policy_head)
+    if cfg.network == "history_transformer":
+        _linear(tensors, "policy_head", net.policy_head)
+    else:
+        _linear(tensors, "policy.source", net.policy_head.source)
+        _linear(tensors, "policy.mode", net.policy_head.mode)
+        _linear(tensors, "policy.pass", net.policy_head.pass_action)
+        _conv(tensors, "stem.input", net.local_stem.input_projection)
+        _conv(tensors, "stem.depthwise", net.local_stem.depthwise)
+        tensors["stem.norm.weight"] = np.asarray(net.local_stem.norm.weight, dtype=np.float32)
+        tensors["stem.norm.bias"] = np.asarray(net.local_stem.norm.bias, dtype=np.float32)
+        _conv(tensors, "stem.mixer", net.local_stem.channel_mixer)
     for name in ("army_l1", "army_l2", "land_l1", "land_l2"):
         _linear(tensors, f"temporal.{name}", getattr(net.temporal_encoder, name))
     for i, layer in enumerate(net.transformer_layers):

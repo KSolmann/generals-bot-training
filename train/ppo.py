@@ -141,13 +141,13 @@ def make_value_loss_fn(cfg):
 def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
                ent_coef, magnet_coef, castle_magnet_coef, minibatch_size,
                value_loss_fn, policy_idx, magnet_fn=None,
-               castle_teacher_fn=None, axis_name="devices"):
+               castle_teacher_fn=None, full_data_critic=True,
+               axis_name="devices"):
     """One PPO epoch with role-specific sample distributions.
 
-    Every rollout state trains the critic. Policy/entropy/magnet terms are
-    restricted to ``policy_idx`` (normally top signed advantage), while the castle
-    teacher sees every state it approves. Each role is globally normalized so
-    rare teacher states are not diluted by full-distribution critic batches.
+    With ``full_data_critic``, every rollout state trains the critic and castle
+    teacher while policy terms use ``policy_idx``. Without it, all loss terms
+    use only ``policy_idx``, reproducing the legacy AverageJoe update.
     """
     obs, masks, temporal, actions, old_lps, advs, rets, train_mask = batch
     total = obs.shape[0] * obs.shape[1]
@@ -162,12 +162,14 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
     rets_f = rets.reshape(-1)
     mask_f = train_mask.reshape(-1)
 
-    # The update visits the complete rollout exactly once so the critic learns
-    # the real state distribution. A separate mask keeps policy filtering from
-    # leaking into value or castle-teacher training.
+    # The default update visits the complete rollout exactly once. The legacy
+    # path instead shuffles and visits only the selected indices.
     policy_mask_f = jnp.zeros(total, dtype=jnp.float32).at[policy_idx].set(1.0)
-    sample_idx = jnp.arange(total, dtype=jnp.int32)
-    n_samples = total
+    sample_idx = (
+        jnp.arange(total, dtype=jnp.int32)
+        if full_data_critic else policy_idx
+    )
+    n_samples = sample_idx.shape[0]
     num_batches = n_samples // minibatch_size
     perm = jrandom.permutation(key, n_samples)
     shuffled_idx = sample_idx[perm]
@@ -181,9 +183,12 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
             obs_f, masks_f)
         castle_recommend_f = castle_recommend_f.astype(jnp.float32)
 
+    value_mask_f = (
+        mask_f if full_data_critic else policy_mask_f * mask_f)
+    castle_mask_f = castle_recommend_f * value_mask_f
     policy_count = jnp.sum(policy_mask_f * mask_f)
-    value_count = jnp.sum(mask_f)
-    castle_count = jnp.sum(castle_recommend_f * mask_f)
+    value_count = jnp.sum(value_mask_f)
+    castle_count = jnp.sum(castle_mask_f)
     policy_scale = num_batches / jnp.maximum(policy_count, 1.0)
     value_scale = num_batches / jnp.maximum(value_count, 1.0)
     castle_scale = num_batches / jnp.maximum(castle_count, 1.0)
@@ -199,8 +204,9 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
         mb_rets = rets_f[mb_idx]
         mb_mask = mask_f[mb_idx]
         mb_policy_mask = policy_mask_f[mb_idx] * mb_mask
+        mb_value_mask = value_mask_f[mb_idx]
         mb_castle_targets = castle_targets_f[mb_idx]
-        mb_castle_recommend = castle_recommend_f[mb_idx] * mb_mask
+        mb_castle_recommend = castle_mask_f[mb_idx]
 
         def loss_fn(net):
             def single_loss(o, m, td, a, old_lp, adv, ret, castle_target):
@@ -244,7 +250,8 @@ def ppo_update(network, opt_state, batch, optimizer, key, clip_eps, vf_coef,
             # important for sparse castle recommendations.
             policy_loss = (
                 s["policy_loss"] * mb_policy_mask).sum() * policy_scale
-            value_loss = (s["value_loss"] * mb_mask).sum() * value_scale
+            value_loss = (
+                s["value_loss"] * mb_value_mask).sum() * value_scale
             entropy = (s["entropy"] * mb_policy_mask).sum() * policy_scale
             magnet_kl = (
                 s["magnet_kl"] * mb_policy_mask).sum() * policy_scale
@@ -569,7 +576,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
             network, opt_state, batch, optimizer, key,
             cfg.clip_eps, cfg.vf_coef, ent_coef, magnet_coef,
             castle_magnet_coef, cfg.minibatch_size, value_loss_fn, sample_idx,
-            magnet_fn=magnet_fn, castle_teacher_fn=castle_teacher_fn)
+            magnet_fn=magnet_fn, castle_teacher_fn=castle_teacher_fn,
+            full_data_critic=cfg.full_data_critic)
         new_params, _ = eqx.partition(network, eqx.is_array)
         result = jax.lax.pmean(result, axis_name='devices')
         return new_params, opt_state, result
@@ -583,7 +591,8 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 cfg.clip_eps, cfg.vf_coef, ent_coefs[0], magnet_coefs[0],
                 castle_magnet_coefs[0], cfg.minibatch_size, value_loss_fn,
                 sample_idx[0], magnet_fn=magnet_fn,
-                castle_teacher_fn=castle_teacher_fn, axis_name=None)
+                castle_teacher_fn=castle_teacher_fn,
+                full_data_critic=cfg.full_data_critic, axis_name=None)
             new_params, _ = eqx.partition(new_net, eqx.is_array)
             return _with_device_axis(new_params), _with_device_axis(new_opt), _with_device_axis(result)
         p_ppo_step = jax.jit(_single_ppo_step)
@@ -600,8 +609,9 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
         """Extract single-device optimizer state from replicated (device 0)."""
         return jax.tree.map(lambda x: x[0], opt_state)
 
-    # Role-specific sampling: top signed-advantage policy terms,
-    # full-distribution critic.
+    # Role-specific sample selection. The default is top signed advantage with
+    # a full critic; the legacy experiment uses absolute advantage and updates
+    # every loss only on the retained quarter.
     rollout_seats = 1 if league_enabled else 2
     per_device_total = cfg.num_steps * rollout_seats * num_envs
     if per_device_total % cfg.minibatch_size != 0:
@@ -614,20 +624,21 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
     if n_keep == 0:
         raise ValueError(
             "adv_top_frac retained zero complete policy minibatches")
+    critic_samples = per_device_total if cfg.full_data_critic else n_keep
     print(
         "Update sampling: "
-        f"policy top-adv {n_keep}/{per_device_total} "
+        f"policy top-{cfg.adv_selection}-adv {n_keep}/{per_device_total} "
         f"({n_keep / per_device_total:.1%}), "
-        f"critic {per_device_total}/{per_device_total} (100%), "
-        "castle teacher all approved states"
+        f"critic {critic_samples}/{per_device_total} "
+        f"({critic_samples / per_device_total:.1%})"
     )
 
     def _top_idx(advs):
         flat_advs = advs.reshape(-1)
-        # AverageJoe's top-advantage filter ranks by signed predicted
-        # advantage. Do not use magnitude here: that would also retain the
-        # rollout's most strongly negative (worst-than-expected) actions.
-        _, top_idx = jax.lax.top_k(flat_advs, n_keep)
+        scores = (
+            jnp.abs(flat_advs)
+            if cfg.adv_selection == "absolute" else flat_advs)
+        _, top_idx = jax.lax.top_k(scores, n_keep)
         return top_idx
     if single_device:
         _compute_top_idx = jax.jit(lambda advs: _with_device_axis(_top_idx(advs[0])))
@@ -928,17 +939,25 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
                 p=effective_probabilities,
             ))
             if new_choice != active_league_choice:
+                switching_live_opponent = active_league_choice >= 0
                 active_league_choice = new_choice
                 choice = league_choices[active_league_choice]
                 active_opponent_name = choice["name"]
                 opponent_batched_state = _batched_obs_state_for(
                     choice["bundle"])
-                # A newly selected policy must not inherit another opponent's
-                # fog/history memory. Learner memory and live games continue.
+                # Never hand an ongoing partially-observed game from one
+                # opponent policy to another. Both policies must begin the
+                # new matchup with empty fog/history memory on fresh maps.
+                if switching_live_opponent:
+                    key, league_reset_key = jrandom.split(key)
+                    states = p_init_envs(
+                        jrandom.split(league_reset_key, num_devices), pool_rep)
+                    obs_state_p0 = _with_device_axis(batched_obs_state)
                 obs_state_p1 = _with_device_axis(opponent_batched_state)
                 print(
                     f"LEAGUE opponent -> {active_opponent_name} "
-                    f"(global iter {it + iter_offset})"
+                    f"(global iter {it + iter_offset}, "
+                    f"fresh games={switching_live_opponent})"
                 )
 
         # Collect rollout.
@@ -1054,10 +1073,11 @@ def train(env, pool, network, optimizer, opt_state, logger, key, cfg, bundle, ck
 
         # Entropy coefficient schedule
         sched_it = it + iter_offset
+        ent_it = max(sched_it - cfg.ent_schedule_offset, 0)
         if cfg.ent_schedule == "power_law":
-            current_ent_coef = max(cfg.ent_coef_start / (sched_it + 1) ** cfg.ent_power, cfg.ent_coef_min)
+            current_ent_coef = max(cfg.ent_coef_start / (ent_it + 1) ** cfg.ent_power, cfg.ent_coef_min)
         else:  # linear
-            t = min(sched_it / max(cfg.ent_coef_decay_iters, 1), 1.0)
+            t = min(ent_it / max(cfg.ent_coef_decay_iters, 1), 1.0)
             current_ent_coef = cfg.ent_coef_start + t * (cfg.ent_coef_end - cfg.ent_coef_start)
 
         # Learning rate

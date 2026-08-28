@@ -1,0 +1,10 @@
+# Cloud training environment. Keep JAX API-compatible with the local trainer,
+# but use NVIDIA's CUDA 12 plugin rather than the local ROCm plugin.
+jax[cuda12]==0.8.2
+equinox==0.13.8
+optax==0.2.8
+jaxtyping==0.3.11
+numpy==2.4.6
+ruamel.yaml==0.19.1
+safetensors==0.8.0
+wandb==0.29.0

@@ -349,8 +349,9 @@ def periodic_eval(it, cfg, eval_freq, network, ema_params, static,
 
     if cfg.snapshot_eval_every > 0 and (
         ev.snapshot_agents or cfg.snapshot_eval_include_previous
+        or cfg.snapshot_eval_self_history_every > 0
     ) and (
-        it == 0 or (it + 1) % cfg.snapshot_eval_every == 0
+        it == 0 or it % cfg.snapshot_eval_every == 0
     ):
         ema_network = eqx.combine(ema_params, static)
         if cfg.snapshot_eval_both:
@@ -410,7 +411,24 @@ def periodic_eval(it, cfg, eval_freq, network, ema_params, static,
             logger.log(
                 it, snapshot_metrics, event="snapshot_evaluation", force_json=True)
 
-        if cfg.snapshot_eval_include_previous:
+        completed = cfg.iteration_offset + it
+        capture_self_history = (
+            cfg.snapshot_eval_self_history_every > 0
+            and (
+                completed == 0
+                or completed % cfg.snapshot_eval_self_history_every == 0
+            )
+        )
+        if capture_self_history:
+            # Arrays are immutable and EMA parameters are rebound on every
+            # update, so each Agent remains a stable historical policy.
+            ev.previous_snapshot_agents.append(Agent(
+                previous_network, cfg, ev.bundle,
+                name=f"self_run_ema_{completed}"))
+            max_history = cfg.snapshot_eval_self_history_size
+            if len(ev.previous_snapshot_agents) > max_history:
+                del ev.previous_snapshot_agents[:-max_history]
+        elif cfg.snapshot_eval_include_previous:
             # JAX arrays are immutable and ema_params is rebound on update, so
             # this remains a stable one-benchmark-interval-old policy.
             ev.previous_snapshot_agents[:] = [Agent(

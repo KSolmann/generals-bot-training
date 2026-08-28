@@ -90,6 +90,11 @@ class Config:
     lr_power_law_exponent: float = 1.1  # exponent in power law decay
     lr_power_law_min: float = 5e-6  # floor for power law LR
     lr_power_law_max: float = 1e-4  # ceiling for power law LR
+    # Opt-in remapping for resumes whose number of optimizer updates per
+    # rollout iteration changes. At this saved Adam count, iteration_offset is
+    # treated as the current global rollout iteration. -1 preserves the legacy
+    # optimizer-step schedule exactly.
+    lr_optimizer_step_offset: int = -1
     max_grad_norm: float = 0.267  # gradient clipping via optax.clip_by_global_norm
     gamma: float = 1.0
     gamma_end: float = 1.0  # final gamma for linear anneal (if == gamma, no anneal)
@@ -105,6 +110,7 @@ class Config:
     ent_schedule: str = "linear"  # "linear" or "power_law"
     ent_power: float = 0.3        # exponent for power_law schedule: start / (t+1)^power
     ent_coef_min: float = 0.001   # floor for power_law schedule
+    ent_schedule_offset: int = 0  # global iteration where a new entropy phase begins
     magnet_coef_start: float = 0.0 # heuristic KL scaffold; 0 gives plain entropy PPO
     magnet_coef_end: float = 0.0
     magnet_coef_decay_iters: int = 0
@@ -120,9 +126,12 @@ class Config:
     castle_magnet_schedule_offset: int = -1
     castle_teacher_min_margin: float = 0.5
     target_kl: float = 0.02
-    # Policy terms use the highest signed-advantage samples. The critic is
-    # deliberately trained on the complete rollout distribution.
+    # Select the most informative PPO samples. ``signed`` plus a full-data
+    # critic is the V2 default; ``absolute`` plus a filtered critic reproduces
+    # the successful legacy AverageJoe update distribution.
     adv_top_frac: float = 0.25
+    adv_selection: str = "signed"  # "signed" or "absolute"
+    full_data_critic: bool = True
 
     # Value loss
     value_loss: str = "mse"    # "mse" or "ce" (HL-Gauss categorical)
@@ -145,6 +154,10 @@ class Config:
     snapshot_eval_both: bool = False  # benchmark regular and EMA candidates
     snapshot_eval_both: bool = False  # benchmark regular and EMA candidates
     snapshot_eval_include_previous: bool = True  # also compare to the prior benchmark snapshot
+    # Optionally retain a ladder of immutable EMA policies from this run.
+    # Captures happen on snapshot-evaluation boundaries; 0 disables the ladder.
+    snapshot_eval_self_history_every: int = 0
+    snapshot_eval_self_history_size: int = 0
     snapshot_eval_checkpoints: Optional[list] = None  # checkpoints loaded with this config/network
     ckpt_every: int = 10
 
@@ -248,6 +261,13 @@ class Config:
             raise ValueError("minibatch_size must be positive")
         if not 0.0 < self.adv_top_frac <= 1.0:
             raise ValueError("adv_top_frac must be in the interval (0, 1]")
+        if self.adv_selection not in ("signed", "absolute"):
+            raise ValueError(
+                "adv_selection must be either 'signed' or 'absolute'")
+        if self.lr_optimizer_step_offset < -1:
+            raise ValueError("lr_optimizer_step_offset must be -1 or non-negative")
+        if self.ent_schedule_offset < 0:
+            raise ValueError("ent_schedule_offset must be non-negative")
         if self.conv_dim <= 0:
             raise ValueError("conv_dim must be positive")
         if self.conv_dim <= 0:
@@ -277,6 +297,19 @@ class Config:
 
         if self.value_loss not in ("mse", "ce"):
             raise ValueError("value_loss must be either 'mse' or 'ce'")
+        if self.snapshot_eval_self_history_every < 0:
+            raise ValueError(
+                "snapshot_eval_self_history_every must be non-negative")
+        if self.snapshot_eval_self_history_size < 0:
+            raise ValueError(
+                "snapshot_eval_self_history_size must be non-negative")
+        if (
+            self.snapshot_eval_self_history_every > 0
+            and self.snapshot_eval_self_history_size == 0
+        ):
+            raise ValueError(
+                "snapshot_eval_self_history_size must be positive when "
+                "self-history capture is enabled")
         if self.value_loss == "ce":
             if self.num_bins < 2:
                 raise ValueError("num_bins must be at least 2 for CE value loss")

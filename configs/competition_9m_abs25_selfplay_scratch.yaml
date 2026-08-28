@@ -1,0 +1,137 @@
+run_name: competition_9m_abs25_selfplay_scratch
+mode: competition
+
+# New V2 architecture, initialized from scratch.
+network: feature_conv_factorized_history_transformer
+depth: 6
+embed_dim: 352
+n_head: 8
+ff_factor: 3
+patch_size: 3
+conv_dim: 128
+use_bf16: true
+init_checkpoint: ''
+ema_checkpoint: ''
+ema_decay: 0.999
+
+# One clean learner population: both seats of current self-play.
+num_envs: 96
+num_steps: 128
+num_iters: 20000
+minibatch_size: 768
+num_epochs: 1
+seed: 42
+league_enabled: false
+symmetry_augmentation: false
+tactical_verification: true
+
+# Reproduce the successful legacy learner: select both unusually good and
+# unusually bad actions, then update actor and critic on that quarter only.
+adv_top_frac: 0.25
+adv_selection: absolute
+full_data_critic: false
+
+gamma: 1.0
+gae_lambda: 0.9
+clip_eps: 0.2
+vf_coef: 0.5
+target_kl: 0.02
+max_grad_norm: 0.267
+
+# Old8's schedule advanced as if there were 32 steps/iteration while its
+# filtered update actually made 8. 0.5 * 4^1.1 reproduces the resulting LR as
+# a function of rollout iteration while keeping the optimizer-step accounting
+# and logged LR correct.
+lr: 0.0001
+lr_schedule: power_law
+lr_power_law_numerator: 2.29739670999407
+lr_power_law_exponent: 1.1
+lr_power_law_min: 0.000005
+lr_power_law_max: 0.0001
+
+ent_schedule: power_law
+ent_coef_start: 0.05
+ent_power: 0.2
+ent_coef_min: 0.003
+
+# Keep the ordinary competition scaffold, but no castle-specialist gradient.
+magnet_coef_start: 0.015
+magnet_coef_end: 0.0005
+magnet_coef_decay_iters: 20000
+magnet_schedule_offset: 0
+castle_training: false
+castle_magnet_coef_start: 0.0
+castle_magnet_coef_end: 0.0
+
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04
+
+# Curriculum-gating eval and fixed external diagnostics.
+eval_every: 50
+eval_every_after: 100
+eval_games: 128
+eval_ema_only: false
+benchmark_seed: 12345
+expander_eval_every: 500
+expander_eval_games: 64
+
+# Architecture-aware tournament-distribution comparisons begin at initialization.
+# New 12k matches old 9k learner-state count; new 16k matches old 12k.
+snapshot_eval_every: 500
+snapshot_eval_games: 16
+snapshot_eval_use_ema: true
+snapshot_eval_both: false
+snapshot_eval_include_previous: false
+# Retain this run's initialization and EMA at 2k, 4k, ... 18k. Each later
+# benchmark plays the current EMA against the entire retained same-run ladder.
+snapshot_eval_self_history_every: 2000
+snapshot_eval_self_history_size: 10
+snapshot_eval_checkpoints:
+  - name: old8m_9k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume6500/competition_8m_magnet_50k_resume6500_ema_2500.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume6500/config.yaml
+  - name: old8m_12k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_3000.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+  - name: old8m_16_5k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_7500.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+
+ckpt_every: 250
+save_every: 250
+json_log_every: 1
+pool_size: 10000
+reset_pool_every: 10
+
+curriculum:
+  - min_generals_distance: 2
+    max_generals_distance: 6
+  - win_rate_threshold: 0.6
+    min_generals_distance: 6
+    max_generals_distance: 10
+  - win_rate_threshold: 0.6
+    min_generals_distance: 10
+    max_generals_distance: 16
+  - win_rate_threshold: 0.6
+    min_generals_distance: 14
+    max_generals_distance: 22
+  - win_rate_threshold: 0.6
+    min_generals_distance: 17
+    max_generals_distance: 1000
+curriculum_start_stage: 0
+
+pad_to: 21
+min_grid_size: 18
+max_grid_size: 21
+min_generals_distance: 4
+max_generals_distance: 8
+truncation: 1200
+mountain_density_min: 0.18
+mountain_density_max: 0.26
+castle_val_min: 40
+castle_val_max: 51
+num_castles_min: 9
+num_castles_max: 11

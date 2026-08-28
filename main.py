@@ -65,7 +65,7 @@ def parse_args():
 def load_secret(path: str) -> str | None:
     try:
         with open(path) as f:
-            return f.read().strip()
+            return f.read().strip() or None
     except FileNotFoundError:
         return None
 
@@ -113,7 +113,15 @@ def main():
     # Standard self-play trains both seats. League mode deliberately trains
     # only the learner-controlled seat, regardless of opponent type.
     data_mult = 1 if cfg.league_enabled else 2
-    steps_per_iter = cfg.num_epochs * (data_mult * cfg.num_envs * cfg.num_steps // cfg.minibatch_size)
+    rollout_samples = data_mult * cfg.num_envs * cfg.num_steps
+    if cfg.full_data_critic:
+        update_samples = rollout_samples
+    else:
+        update_samples = int(rollout_samples * cfg.adv_top_frac)
+        update_samples = (
+            update_samples // cfg.minibatch_size) * cfg.minibatch_size
+    steps_per_iter = cfg.num_epochs * (
+        update_samples // cfg.minibatch_size)
 
     if cfg.lr_schedule == "power_law":
         # Ataraxos-style: clip(numerator / iter^exponent, min, max)
@@ -124,10 +132,23 @@ def main():
         lr_max = cfg.lr_power_law_max
         def lr(step):
             # Convert optimizer steps to 1-indexed training iterations
-            iteration = step / steps_per_iter + 1.0
+            if cfg.lr_optimizer_step_offset >= 0:
+                iteration = (
+                    cfg.iteration_offset
+                    + (step - cfg.lr_optimizer_step_offset) / steps_per_iter
+                    + 1.0
+                )
+            else:
+                iteration = step / steps_per_iter + 1.0
             raw = num / (iteration ** exp)
             return jnp.clip(raw, lr_min, lr_max)
         print(f"LR schedule: power_law clip({num} / iter^{exp}, {lr_min}, {lr_max})")
+        if cfg.lr_optimizer_step_offset >= 0:
+            print(
+                "LR resume mapping: Adam step "
+                f"{cfg.lr_optimizer_step_offset} -> global iteration "
+                f"{cfg.iteration_offset + 1}"
+            )
     else:
         decay_steps = cfg.lr_decay_iters * steps_per_iter
         if decay_steps > 0:

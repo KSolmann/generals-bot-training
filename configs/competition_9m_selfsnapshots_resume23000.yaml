@@ -1,0 +1,175 @@
+run_name: competition_9m_selfsnapshots_resume23000
+mode: competition
+
+pad_to: 21
+min_grid_size: 18
+max_grid_size: 21
+min_generals_distance: 4
+max_generals_distance: 8
+truncation: 1200
+mountain_density_min: 0.18
+mountain_density_max: 0.26
+castle_val_min: 40
+castle_val_max: 51
+num_castles_min: 9
+num_castles_max: 11
+pool_size: 10000
+reset_pool_every: 10
+
+network: feature_conv_factorized_history_transformer
+depth: 6
+embed_dim: 352
+n_head: 8
+ff_factor: 3
+patch_size: 3
+conv_dim: 128
+use_bf16: true
+symmetry_augmentation: true
+tactical_verification: true
+
+# Complete regular/EMA pair at global iteration 23,000. The regular checkpoint
+# includes Adam state; fresh-optimizer fallback remains forbidden.
+init_checkpoint: checkpoints/competition_9m_snapshotleague_cleanblocks_resume21000/competition_9m_snapshotleague_cleanblocks_resume21000_2000.eqx
+ema_checkpoint: checkpoints/competition_9m_snapshotleague_cleanblocks_resume21000/competition_9m_snapshotleague_cleanblocks_resume21000_ema_2000.eqx
+ema_decay: 0.999
+iteration_offset: 23000
+curriculum_start_stage: 4
+allow_fresh_optimizer_resume: false
+
+num_envs: 96
+num_steps: 128
+# Continue to the original global-50k endpoint.
+num_iters: 27000
+minibatch_size: 768
+num_epochs: 1
+seed: 42
+
+gamma: 1.0
+gamma_end: 1.0
+gamma_anneal_iters: 0
+gae_lambda: 0.9
+clip_eps: 0.2
+vf_coef: 0.5
+target_kl: 0.02
+adv_top_frac: 0.25
+max_grad_norm: 0.267
+
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04
+
+# Keep the identical power-law definition. Restoring Adam also restores its
+# Optax step counter, continuing from the checkpoint LR without a jump.
+lr: 0.0001
+final_lr: 0.0
+lr_decay_iters: 0
+lr_schedule: power_law
+lr_power_law_numerator: 0.03659250311556771
+lr_power_law_exponent: 0.7
+lr_power_law_min: 0.000005
+lr_power_law_max: 0.00004
+
+ent_coef_start: 0.05
+ent_coef_end: 0.001
+ent_coef_decay_iters: 5000
+ent_schedule: power_law
+ent_power: 0.2
+ent_coef_min: 0.003
+
+magnet_coef_start: 0.015
+magnet_coef_end: 0.0005
+magnet_coef_decay_iters: 25000
+magnet_schedule_offset: 0
+castle_training: true
+castle_magnet_coef_start: 0.03
+castle_magnet_coef_end: 0.0
+castle_magnet_decay_iters: 15000
+castle_magnet_schedule_offset: 0
+castle_teacher_min_margin: 0.5
+
+# Training is restricted to the live learner and three frozen EMA milestones
+# from the same architecture. At global 23k the existing ramp has scale 0.40,
+# giving an effective mixture of about 67% live self and 11% per snapshot.
+league_enabled: true
+league_self_play_weight: 0.45
+league_opponent_switch_every: 50
+league_frozen_warmup_iters: 17000
+league_frozen_ramp_iters: 15000
+league_opponents:
+  - name: current_9m_17k_ema
+    checkpoint: ../checkpoints/competition_9m_signedtop25_selfplay_resume15000/competition_9m_signedtop25_selfplay_resume15000_ema_2000.eqx
+    config: ../checkpoints/competition_9m_signedtop25_selfplay_resume15000/config.yaml
+    weight: 0.18333333333333332
+  - name: current_9m_19k_ema
+    checkpoint: ../checkpoints/competition_9m_signedtop25_smoothleague_resume17000/competition_9m_signedtop25_smoothleague_resume17000_ema_2000.eqx
+    config: ../checkpoints/competition_9m_signedtop25_smoothleague_resume17000/config.yaml
+    weight: 0.18333333333333332
+  - name: current_9m_21k_ema
+    checkpoint: ../checkpoints/competition_9m_snapshotleague_resume20000/competition_9m_snapshotleague_resume20000_ema_1000.eqx
+    config: ../checkpoints/competition_9m_snapshotleague_resume20000/config.yaml
+    weight: 0.18333333333333335
+
+eval_every: 50
+eval_every_after: 100
+eval_games: 128
+eval_ema_only: false
+benchmark_seed: 12345
+expander_eval_every: 500
+expander_eval_games: 64
+
+# Evaluation keeps both the same-family milestones and the legacy 3M/8M
+# architectures, but none of the legacy models can enter training rollouts.
+snapshot_eval_every: 500
+snapshot_eval_games: 8
+snapshot_eval_use_ema: true
+snapshot_eval_both: true
+snapshot_eval_include_previous: true
+snapshot_eval_checkpoints:
+  - name: current_9m_17k_ema
+    checkpoint: ../checkpoints/competition_9m_signedtop25_selfplay_resume15000/competition_9m_signedtop25_selfplay_resume15000_ema_2000.eqx
+    config: ../checkpoints/competition_9m_signedtop25_selfplay_resume15000/config.yaml
+  - name: current_9m_19k_ema
+    checkpoint: ../checkpoints/competition_9m_signedtop25_smoothleague_resume17000/competition_9m_signedtop25_smoothleague_resume17000_ema_2000.eqx
+    config: ../checkpoints/competition_9m_signedtop25_smoothleague_resume17000/config.yaml
+  - name: current_9m_21k_ema
+    checkpoint: ../checkpoints/competition_9m_snapshotleague_resume20000/competition_9m_snapshotleague_resume20000_ema_1000.eqx
+    config: ../checkpoints/competition_9m_snapshotleague_resume20000/config.yaml
+  - name: 3m_drawfix_25k
+    checkpoint: ../opponents/3m_drawfix_25k/model.eqx
+    config: ../opponents/3m_drawfix_25k/config.yaml
+  - name: 3m_castle_28k
+    checkpoint: ../opponents/3m_castle_28k/model.eqx
+    config: ../opponents/3m_castle_28k/config.yaml
+  - name: 8m_10k_regular
+    checkpoint: ../opponents/8m_10k/model.eqx
+    config: ../opponents/8m_10k/config.yaml
+  - name: 8m_15k_regular
+    checkpoint: ../opponents/8m_15k/model.eqx
+    config: ../opponents/8m_15k/config.yaml
+  - name: 8m_16_5k_ema
+    checkpoint: ../opponents/8m_16_5k_ema/model.eqx
+    config: ../opponents/8m_16_5k_ema/config.yaml
+
+ref_eval_every: 0
+ref_eval_games: 500
+ckpt_every: 250
+save_every: 250
+json_log_every: 1
+
+curriculum:
+  - min_generals_distance: 2
+    max_generals_distance: 6
+  - win_rate_threshold: 0.6
+    min_generals_distance: 6
+    max_generals_distance: 10
+  - win_rate_threshold: 0.6
+    min_generals_distance: 10
+    max_generals_distance: 16
+  - win_rate_threshold: 0.6
+    min_generals_distance: 14
+    max_generals_distance: 22
+  - win_rate_threshold: 0.6
+    min_generals_distance: 17
+    max_generals_distance: 1000

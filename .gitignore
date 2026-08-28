@@ -8,6 +8,9 @@ __pycache__/
 
 # Local secrets and editor files
 .secrets/
+**/.secrets/
+wandb_token.txt
+**/wandb_token.txt
 .env
 .DS_Store
 .vscode/
@@ -18,13 +21,20 @@ artifacts/
 *.eqx
 *.safetensors
 *.zip
+*.tar
+*.tar.gz
+*.tgz
 training.jsonl
 wandb/
 
-# The five inference-only frozen opponents required by the integrated V2
-# recipe are repository assets, not generated training checkpoints.
-!opponents/
-!opponents/**/*.eqx
+# Per-checkpoint submission notes; keep the reusable standalone runtime.
+agents/README_*k.md
+
+# Keep only the compact 3m castle reference model as a repository asset.
+# Other frozen opponents remain available locally but are not versioned.
+opponents/*
+!opponents/3m_castle_28k/
+!opponents/3m_castle_28k/**
 
 # Crash and profiler output
 /core

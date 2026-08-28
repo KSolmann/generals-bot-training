@@ -54,6 +54,10 @@ class ConfigValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be divisible"):
             Config(num_envs=3, num_steps=1, minibatch_size=4)
 
+    def test_self_snapshot_history_requires_positive_capacity(self):
+        with self.assertRaisesRegex(ValueError, "history_size must be positive"):
+            Config(snapshot_eval_self_history_every=500)
+
 
 class IndependentSamplingTests(unittest.TestCase):
     def test_critic_and_castle_teacher_are_not_policy_filtered(self):
@@ -125,6 +129,63 @@ class IndependentSamplingTests(unittest.TestCase):
         self.assertAlmostEqual(float(metrics["value_loss"]), float(expected_value_loss), places=5)
         self.assertAlmostEqual(float(metrics["castle_teacher_rate"]), 0.5, places=5)
         self.assertGreater(float(metrics["castle_imitation_loss"]), 0.0)
+
+    def test_legacy_filtered_mode_trains_critic_only_on_selected_samples(self):
+        network = TinyNetwork(jrandom.PRNGKey(3))
+        optimizer = optax.sgd(0.0)
+        opt_state = optimizer.init(eqx.filter(network, eqx.is_array))
+
+        features = jnp.arange(4, dtype=jnp.float32)
+        obs = features.reshape(1, 4, 1, 1, 1)
+        masks = jnp.zeros((1, 4, 1, 1, 5), dtype=jnp.bool_)
+        temporal = jnp.zeros((1, 4, 1), dtype=jnp.float32)
+        actions = jnp.zeros((1, 4, 1), dtype=jnp.int32)
+        returns = jnp.asarray([[0.0, 0.5, -0.5, 1.0]])
+        advantages = jnp.asarray([[1.0, -1.0, 0.1, -0.1]])
+        train_mask = jnp.ones((1, 4), dtype=jnp.float32)
+
+        def network_value(x):
+            return network(
+                x.reshape(1, 1, 1), None, None, None,
+                jnp.zeros((1,), dtype=jnp.int32),
+            )[1]
+
+        values = jax.vmap(network_value)(features)
+        old_lps = jax.vmap(
+            lambda x: network(
+                x.reshape(1, 1, 1), None, None, None,
+                jnp.zeros((1,), dtype=jnp.int32),
+            )[2]
+        )(features).reshape(1, 4)
+        expected_selected_value_loss = jnp.mean(
+            0.5 * (values[:2] - returns.reshape(-1)[:2]) ** 2)
+
+        _, _, metrics = ppo_update(
+            network,
+            opt_state,
+            (
+                obs, masks, temporal, actions, old_lps, advantages, returns,
+                train_mask,
+            ),
+            optimizer,
+            jrandom.PRNGKey(4),
+            clip_eps=0.2,
+            vf_coef=0.5,
+            ent_coef=0.0,
+            magnet_coef=0.0,
+            castle_magnet_coef=0.0,
+            minibatch_size=2,
+            value_loss_fn=lambda value, target: 0.5 * (value - target) ** 2,
+            policy_idx=jnp.asarray([0, 1]),
+            full_data_critic=False,
+            axis_name=None,
+        )
+
+        self.assertAlmostEqual(
+            float(metrics["value_loss"]),
+            float(expected_selected_value_loss),
+            places=5,
+        )
 
 
 class CastleRuleSourceTests(unittest.TestCase):

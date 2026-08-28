@@ -1,0 +1,143 @@
+run_name: competition_9m_abs25_selfplay_recovery30500
+mode: competition
+
+# Recover the strongest measured castle policy with the clean self-play update.
+network: feature_conv_factorized_history_transformer
+depth: 6
+embed_dim: 352
+n_head: 8
+ff_factor: 3
+patch_size: 3
+conv_dim: 128
+use_bf16: true
+tactical_verification: true
+
+# Complete global-30,500 pair. The regular file also contains Adam state.
+init_checkpoint: checkpoints/competition_9m_selfsnapshots_resume23000/competition_9m_selfsnapshots_resume23000_7500.eqx
+ema_checkpoint: checkpoints/competition_9m_selfsnapshots_resume23000/competition_9m_selfsnapshots_resume23000_ema_7500.eqx
+ema_decay: 0.999
+iteration_offset: 30500
+curriculum_start_stage: 4
+allow_fresh_optimizer_resume: false
+
+# Long horizon to global 50,500; this is not a short-gated experiment.
+num_envs: 96
+num_steps: 128
+num_iters: 20000
+minibatch_size: 768
+num_epochs: 1
+seed: 42
+
+# Clean learner: both seats, no frozen league and no D4 augmentation.
+league_enabled: false
+symmetry_augmentation: false
+adv_top_frac: 0.25
+adv_selection: absolute
+full_data_critic: false
+
+gamma: 1.0
+gamma_end: 1.0
+gamma_anneal_iters: 0
+gae_lambda: 0.9
+clip_eps: 0.2
+vf_coef: 0.5
+target_kl: 0.02
+max_grad_norm: 0.267
+
+value_loss: ce
+num_bins: 128
+v_min: -1.0
+v_max: 1.0
+hl_sigma: 0.04
+
+# Preserve the exact old power law and map the restored Adam count to the
+# correct global iteration. Without this offset, changing from 16 to 8 updates
+# per rollout would silently drop LR from 2.657e-5 to 1.880e-5.
+lr: 0.0001
+final_lr: 0.0
+lr_decay_iters: 0
+lr_schedule: power_law
+lr_power_law_numerator: 0.03659250311556771
+lr_power_law_exponent: 0.7
+lr_power_law_min: 0.000005
+lr_power_law_max: 0.00004
+lr_optimizer_step_offset: 400000
+
+# A bounded recovery phase: enough pressure to reopen the policy without
+# returning to the very strong entropy forcing used at initialization.
+ent_schedule: linear
+ent_schedule_offset: 30500
+ent_coef_start: 0.012
+ent_coef_end: 0.006
+ent_coef_decay_iters: 2000
+ent_coef_min: 0.003
+
+# Mild ordinary scaffold only. The castle specialist has already decayed to
+# zero; disabling it preserves learned castle behavior without new imitation.
+magnet_coef_start: 0.002
+magnet_coef_end: 0.0005
+magnet_coef_decay_iters: 2000
+magnet_schedule_offset: 30500
+castle_training: false
+castle_magnet_coef_start: 0.0
+castle_magnet_coef_end: 0.0
+
+# Cheap random diagnostics plus only two meaningful fixed anchors.
+eval_every: 100
+eval_every_after: 100
+eval_games: 128
+eval_ema_only: false
+benchmark_seed: 12345
+expander_eval_every: 500
+expander_eval_games: 64
+
+snapshot_eval_every: 500
+snapshot_eval_games: 16
+snapshot_eval_use_ema: true
+snapshot_eval_both: true
+snapshot_eval_include_previous: false
+snapshot_eval_self_history_every: 0
+snapshot_eval_self_history_size: 0
+snapshot_eval_checkpoints:
+  - name: recovery_anchor_30_5k_ema
+    checkpoint: ../checkpoints/competition_9m_selfsnapshots_resume23000/competition_9m_selfsnapshots_resume23000_ema_7500.eqx
+    config: ../checkpoints/competition_9m_selfsnapshots_resume23000/config.yaml
+  - name: old8m_16_5k_ema
+    checkpoint: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/competition_8m_magnet_50k_resume9000_ema_7500.eqx
+    config: ../../averagejoe_training/checkpoints/competition_8m_magnet_50k_resume9000/config.yaml
+
+ref_eval_every: 0
+ckpt_every: 250
+save_every: 250
+json_log_every: 1
+pool_size: 10000
+reset_pool_every: 10
+
+curriculum:
+  - min_generals_distance: 2
+    max_generals_distance: 6
+  - win_rate_threshold: 0.6
+    min_generals_distance: 6
+    max_generals_distance: 10
+  - win_rate_threshold: 0.6
+    min_generals_distance: 10
+    max_generals_distance: 16
+  - win_rate_threshold: 0.6
+    min_generals_distance: 14
+    max_generals_distance: 22
+  - win_rate_threshold: 0.6
+    min_generals_distance: 17
+    max_generals_distance: 1000
+
+pad_to: 21
+min_grid_size: 18
+max_grid_size: 21
+min_generals_distance: 4
+max_generals_distance: 8
+truncation: 1200
+mountain_density_min: 0.18
+mountain_density_max: 0.26
+castle_val_min: 40
+castle_val_max: 51
+num_castles_min: 9
+num_castles_max: 11
